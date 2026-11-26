@@ -1,15 +1,28 @@
 services:
+  server:
+    image: busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+    command: [sh, -ec, 'mkdir -p /www; echo bridge-ready > /www/index.html; exec httpd -f -p 8080 -h /www']
+    stop_grace_period: 1s
   probe:
     image: alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
-    command: [sh, -c, 'test -n "$$GREETING" && echo "$$GREETING" && sleep 120']
+    command:
+      - sh
+      - -ec
+      - |
+        trap 'exit 0' TERM INT
+        test -n "$$GREETING"
+        echo "$$GREETING"
+        until test -e /tmp/finish; do sleep 0.1; done
+        echo follow-live
     environment:
       GREETING: ${RDOCKER_FIXTURE_GREETING:?provide a fixture greeting}
     volumes:
       - data:/data
     healthcheck:
-      test: [CMD, 'true']
+      test: [CMD, wget, -qO-, 'http://server:8080/']
       interval: 1s
       timeout: 1s
       retries: 10
+    stop_grace_period: 1s
 volumes:
   data:

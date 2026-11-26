@@ -1,0 +1,9 @@
+services:
+  artifact:
+    build:
+      context: .
+      network: none
+    environment:
+      GREETING: ${RDOCKER_FIXTURE_GREETING:?provide a fixture greeting}
+    command: [sh, -ec, 'cat /proof; echo "$$GREETING"; exec sleep 300']
+    stop_grace_period: 1s

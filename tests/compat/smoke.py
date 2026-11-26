@@ -3,7 +3,9 @@
 import argparse
 import json
 from pathlib import Path
+from queue import Queue
 import subprocess
+from threading import Thread
 import uuid
 
 
@@ -21,6 +23,30 @@ def invoke(client, *args, status=0):
 def check(actual, expected, what):
     if actual != expected:
         raise RuntimeError(f"{what}: expected {expected!r}, got {actual!r}")
+
+
+def check_follow(client, compose):
+    command = [*client, *compose, "logs", "--follow", "--no-color", "--no-log-prefix", "probe"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True) as process:
+        lines = Queue()
+
+        def relay_output():
+            for line in process.stdout:
+                lines.put(line.strip())
+            lines.put(None)
+
+        reader = Thread(target=relay_output, daemon=True)
+        reader.start()
+        try:
+            check(lines.get(timeout=15), "rdocker-fixture", "follow replays existing output")
+            check(process.poll(), None, "follow is still attached")
+            invoke(client, *compose, "exec", "-T", "probe", "touch", "/tmp/finish")
+            check(lines.get(timeout=15), "follow-live", "follow receives new output")
+        finally:
+            if process.poll() is None:
+                process.kill()
+            reader.join(timeout=5)
 
 
 def main():
@@ -51,28 +77,41 @@ def main():
     model = json.loads(invoke(client, *compose, "config", "--format", "json"))
     check(model["services"]["probe"]["environment"],
           {"GREETING": "rdocker-fixture", "EXTRA": "merged"}, "Compose interpolation and overrides")
+    invoke(client, *compose, "pull", "--policy", "missing")
     try:
-        invoke(client, *compose, "up", "-d", "--wait", "--pull", "never")
+        invoke(client, *compose, "up", "-d", "--wait", "--wait-timeout", "25", "--pull", "never")
+        probe = invoke(client, *compose, "ps", "-q", "probe")
+        check(invoke(client, "inspect", "--format", "{{.State.Health.Status}}", probe), "healthy", "healthcheck")
+        check(invoke(client, "network", "inspect", f"{project}_default", "--format", "{{.Driver}}"), "bridge", "Compose network driver")
         check(invoke(client, *compose, "exec", "-T", "probe", "printenv", "EXTRA"), "merged", "compose exec")
-        logs = invoke(client, *compose, "logs", "--no-log-prefix", "probe")
-        check(logs.splitlines()[0], "rdocker-fixture", "compose logs")
+        check(invoke(client, *compose, "exec", "-T", "probe", "wget", "-qO-", "http://server:8080/"),
+              "bridge-ready", "service DNS and HTTP over the bridge")
+        invoke(client, *compose, "exec", "-T", "probe", "sh", "-c", "echo retained > /data/proof")
+        check_follow(client, compose)
         invoke(client, *compose, "down")
         check(invoke(client, "volume", "inspect", f"{project}_data", "--format", "{{.Name}}"),
               f"{project}_data", "named volume survives down")
+        invoke(client, *compose, "up", "-d", "--wait", "--wait-timeout", "25", "--pull", "never")
+        check(invoke(client, *compose, "exec", "-T", "probe", "cat", "/data/proof"),
+              "retained", "volume contents survive recreation")
     finally:
         invoke(client, *compose, "down", "--volumes")
-    print("compose OK (YAML, interpolation, merge, healthcheck, exec, logs and volume retention)")
+    check(invoke(client, "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}"),
+          "", "down --volumes removes project volume")
+    print("compose OK (bridge DNS and HTTP, healthcheck, exec, live logs and persistent volumes)")
     if args.level == "compose":
         return
 
-    image = f"{project}:build"
-    invoke(client, "build", "--network", "none", "-t", image, str(FIXTURES))
+    image = f"{project}-artifact:latest"
+    build = ["compose", "-p", project, "--env-file", str(FIXTURES / ".env"),
+             "-f", str(FIXTURES / "build.yaml")]
+    invoke(client, *build, "build")
     try:
         check(invoke(client, "run", "--rm", "--pull=never", "--network=none", image),
               "rdocker-built", "built image loaded into the selected engine")
     finally:
         invoke(client, "image", "rm", image)
-    print("build OK (multi-stage Dockerfile and default builder image export)")
+    print("compose build OK (multi-stage Dockerfile and image export to the selected engine)")
 
 
 if __name__ == "__main__":
