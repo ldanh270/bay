@@ -24,11 +24,14 @@ sh tests/compat/engine-unix.sh
 export RDOCKER_TEST_IMAGE='alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a'
 RDOCKER_TEST_EXPORT=1 sh tests/compat/engine-unix.sh
 RDOCKER_TEST_STOP=1 RDOCKER_TEST_CONTAINER_RESTART=1 RDOCKER_TEST_RESTART=1 sh tests/compat/run-unix.sh
+sh tests/compat/compose-unix.sh
 ```
 
 `engine-unix.sh` kiểm tra socket, version, info và engine ID qua restart. Khi có `RDOCKER_TEST_IMAGE`, script pull và kiểm tra image. `RDOCKER_TEST_EXPORT=1` cần Python 3 và kiểm tra archive, tag và lỗi image thiếu. `run-unix.sh` cần image theo digest, Youki và rootless cgroup setup phù hợp.
 
 Các cờ bổ sung của `run-unix.sh` gồm `RDOCKER_TEST_EXEC=1` để thử exec, `RDOCKER_TEST_START_FAILURE=1` để kiểm tra lỗi startup dự kiến, và `RDOCKER_TEST_FIXTURE_FAILURE=1` khi dùng runtime double `tests/compat/youki-fixture.sh`. Runtime double không chạy tiến trình trong OCI container.
+
+`compose-unix.sh` cần plugin Docker Compose và Youki thật. Bài test chạy hai project trên một daemon tạm, kiểm tra chọn đúng service, chạy lại `up` giữ nguyên ID, recreate khôi phục tên chuẩn và `down` giữ nguyên project còn lại.
 
 `tests/compat/smoke.py` kiểm tra baseline Docker Engine, gồm fixture Compose/build. Ví dụ `python tests/compat/smoke.py --context default --level build` tạo project Compose và image fixture trên engine được chọn rồi dọn tài nguyên của bài test. Kết quả baseline này không khẳng định Compose/build đã hoạt động trên rdocker.
 

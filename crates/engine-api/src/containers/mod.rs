@@ -1,4 +1,6 @@
 mod exec;
+mod filters;
+mod names;
 mod runtime;
 mod stream;
 
@@ -9,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use filters::ListFilters;
 use futures_util::{StreamExt, stream as futures_stream};
 use rdocker_runtime::{Process, ProcessOptions};
 use rdocker_state::{ContainerRecord, Store};
@@ -31,6 +34,7 @@ pub(crate) fn routes() -> Router<EngineState> {
         .route("/containers/{name}/kill", post(kill))
         .route("/containers/{name}/stop", post(stop))
         .route("/containers/{name}/restart", post(restart))
+        .route("/containers/{name}/rename", post(names::rename))
         .route("/containers/{name}/exec", post(exec::create))
         .route("/exec/{id}/start", post(exec::start))
         .route("/exec/{id}/json", get(exec::inspect))
@@ -114,7 +118,7 @@ async fn create(
     let name = options
         .name
         .unwrap_or_else(|| format!("rdocker-{}", &id[..12]));
-    if !valid_name(&name) {
+    if !names::valid(&name) {
         return respond(invalid("invalid container name"));
     }
     let read_only = config["HostConfig"]["ReadonlyRootfs"].as_bool() == Some(true);
@@ -175,14 +179,6 @@ fn random_id() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn valid_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-}
-
 fn resolve_process(image: &str, config: Value) -> Result<Process, Failure> {
     let image: Value =
         serde_json::from_str(image).map_err(|_| internal("invalid stored image configuration"))?;
@@ -217,6 +213,13 @@ fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failur
     {
         return Err(unsupported("TTY and stdin are not supported yet"));
     }
+    if config["Healthcheck"]["Test"]
+        .as_array()
+        .and_then(|test| test.first())
+        .is_some_and(|command| command.as_str() != Some("NONE"))
+    {
+        return Err(unsupported("container healthchecks are not supported yet"));
+    }
     let host = &config["HostConfig"];
     if host["NetworkMode"].as_str() != Some("none") {
         return Err(unsupported("the current runtime requires --network none"));
@@ -238,6 +241,7 @@ fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failur
         "Binds",
         "Mounts",
         "VolumesFrom",
+        "Links",
         "CapAdd",
         "PortBindings",
         "Devices",
@@ -508,20 +512,32 @@ async fn wait_status(
 struct ListOptions {
     #[serde(default)]
     all: String,
+    #[serde(default)]
+    filters: String,
 }
 
 async fn list(State(state): State<EngineState>, Query(options): Query<ListOptions>) -> Response {
+    let filters = match ListFilters::parse(&options.filters) {
+        Ok(filters) => filters,
+        Err(message) => return respond(invalid(message)),
+    };
+    let all = stream::enabled(&options.all) || filters.includes_stopped();
     let records = match state.store.containers() {
         Ok(records) => records,
         Err(_) => return respond(internal("unable to list containers")),
     };
-    let records: Vec<_> = records.into_iter().filter(|record| stream::enabled(&options.all) || record.status == "running")
-        .map(|record| {
+    let records: Vec<_> = records.into_iter().filter(|record| all || record.status == "running")
+        .filter_map(|record| {
             let config = config(&record);
             let state = status(&record);
-            json!({"Id": record.id, "Names": [format!("/{}", record.name)], "Image": config["Image"],
+            if !filters.matches(&config["Labels"], state) {
+                return None;
+            }
+            Some(json!({"Id": record.id, "Names": [format!("/{}", record.name)], "Image": config["Image"],
                 "ImageID": record.image, "Command": command(&config), "Created": record.created,
-                "Labels": config["Labels"], "State": state, "Status": state, "Ports": []})
+                "Labels": config["Labels"], "State": state, "Status": state, "Ports": [],
+                "HostConfig": {"NetworkMode": config["HostConfig"]["NetworkMode"]},
+                "NetworkSettings": {"Networks": {}}, "Mounts": []}))
         }).collect();
     Json(records).into_response()
 }
@@ -534,7 +550,8 @@ async fn inspect(State(state): State<EngineState>, Path(name): Path<String>) -> 
     let config = config(&record);
     let name = format!("/{}", record.name);
     Json(json!({"Id": record.id, "Name": name, "Image": record.image, "Config": config,
-        "HostConfig": config["HostConfig"], "State": {"Status": status(&record), "Running": record.status == "running",
+        "HostConfig": config["HostConfig"], "NetworkSettings": {"Networks": {}, "Ports": {}}, "Mounts": [],
+        "State": {"Status": status(&record), "Running": record.status == "running",
             "ExitCode": record.exit_code.unwrap_or_default(), "Error": record.runtime_error.unwrap_or_default()}})).into_response()
 }
 

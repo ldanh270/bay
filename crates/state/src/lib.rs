@@ -185,6 +185,18 @@ impl Store {
         statement.query_map([], container_record)?.collect()
     }
 
+    /// Changes a visible container's name unless the name is already reserved.
+    /// The unique index also protects reservations made by separate connections.
+    pub fn rename_container(&self, id: &str, name: &str) -> rusqlite::Result<bool> {
+        let changed = self.connection()?.execute(
+            "UPDATE containers SET name = ?2
+             WHERE id = ?1 AND status IN ('created', 'starting', 'running', 'exited')
+               AND NOT EXISTS (SELECT 1 FROM containers WHERE name = ?2 AND id != ?1)",
+            params![id, name],
+        )?;
+        Ok(changed == 1)
+    }
+
     pub fn claim_start(&self, id: &str) -> rusqlite::Result<bool> {
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;

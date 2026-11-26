@@ -75,11 +75,108 @@ async fn head_ping_advertises_the_linux_api_for_negotiation() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn compose_labels_scope_container_lists_to_the_project_and_service() {
+    let state = state();
+    for (name, project, service) in [
+        ("target-worker", "target", "worker"),
+        ("target-sidecar", "target", "sidecar"),
+        ("peer-worker", "peer", "worker"),
+    ] {
+        let config = serde_json::json!({"Labels": {
+            "com.docker.compose.project": project,
+            "com.docker.compose.service": service,
+            "com.docker.compose.config-hash": "fixture"
+        }});
+        assert!(
+            state
+                .store
+                .reserve_container(name, name, "alpine", &config.to_string())
+                .unwrap()
+        );
+        state.store.publish_container(name).unwrap();
+    }
+    assert!(
+        state
+            .store
+            .reserve_container("manual", "manual", "alpine", "{}")
+            .unwrap()
+    );
+    state.store.publish_container("manual").unwrap();
+    let app = router(state);
+    for filters in [
+        "%7B%22label%22%3A%5B%22com.docker.compose.project%3Dtarget%22%2C%22com.docker.compose.service%3Dworker%22%2C%22com.docker.compose.config-hash%22%5D%7D",
+        "%7B%22label%22%3A%7B%22com.docker.compose.project%3Dtarget%22%3Atrue%2C%22com.docker.compose.service%3Dworker%22%3Atrue%7D%7D",
+    ] {
+        let response = call(
+            &app,
+            Method::GET,
+            &format!("/v1.40/containers/json?all=1&filters={filters}"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json(response).await;
+        assert_eq!(body.as_array().unwrap().len(), 1);
+        assert_eq!(body[0]["Id"], "target-worker");
+    }
+    let malformed = call(
+        &app,
+        Method::GET,
+        "/v1.40/containers/json?all=1&filters=broken",
+    )
+    .await;
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    assert!(json(malformed).await["message"].is_string());
+    let inspect = call(&app, Method::GET, "/v1.40/containers/target-worker/json").await;
+    assert_eq!(
+        json(inspect).await["NetworkSettings"]["Networks"],
+        serde_json::json!({})
+    );
+}
+
 #[tokio::test]
 async fn get_ping_has_the_docker_health_response() {
     let response = request(Method::GET, "/_ping").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(to_bytes(response.into_body(), 65536).await.unwrap(), "OK");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn rename_preserves_identity_and_refuses_a_name_under_reservation() {
+    let state = state();
+    let store = &state.store;
+    assert!(
+        store
+            .reserve_container("replacement", "temporary", "alpine", "{}")
+            .unwrap()
+    );
+    store.publish_container("replacement").unwrap();
+    assert!(
+        store
+            .reserve_container("pending", "reserved-name", "alpine", "{}")
+            .unwrap()
+    );
+    let app = router(state);
+    let blocked = call(
+        &app,
+        Method::POST,
+        "/v1.40/containers/temporary/rename?name=reserved-name",
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    let renamed = call(
+        &app,
+        Method::POST,
+        "/v1.40/containers/temporary/rename?name=worker",
+    )
+    .await;
+    assert_eq!(renamed.status(), StatusCode::NO_CONTENT);
+    let old = call(&app, Method::GET, "/v1.40/containers/temporary/json").await;
+    assert_eq!(old.status(), StatusCode::NOT_FOUND);
+    let new = call(&app, Method::GET, "/v1.40/containers/worker/json").await;
+    assert_eq!(json(new).await["Id"], "replacement");
 }
 
 #[tokio::test]

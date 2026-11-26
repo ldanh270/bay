@@ -20,7 +20,8 @@
 - [x] Nghiệm thu `docker restart` và `docker start` cho container giữ lại sau khi thoát, dùng Youki 0.8.0 rootless trên WSL 2. ID, filesystem và log được giữ qua các lần chạy. Ca kiểm thử kiểm tra cả `--signal` và `--timeout=0`. `wait` đang chờ nhận mã thoát của lần chạy đã đăng ký, kể cả khi container đã chạy lại.
 - [x] Nghiệm thu xuất image bằng `rdocker save`. Ca kiểm thử xác nhận chọn tag, ID cấu hình và layer trong tar. Docker Engine 29.8.2 đã nạp archive và chạy image đã nạp. Chiều nhập archive vào rdocker đang chờ triển khai.
 - [ ] Nghiệm thu `exec` với Youki thật. Youki 0.8.0 trả `EPERM` tại bước vào PID namespace với tài khoản rootless trên WSL 2, kể cả khi gọi Youki CLI trực tiếp. TTY, stdin, port, volume và mạng mặc định vẫn cần triển khai.
-- [ ] Hoàn tất API vòng đời, Compose, Buildx, bridge Windows và benchmark so sánh. Các workflow Compose và build trong bộ đối chiếu hiện mới được xác nhận trên Docker Engine.
+- [x] Nghiệm thu Compose 5.5.1 với `network_mode: none` trên WSL 2 và Youki rootless. Hai project chạy trên cùng daemon tạm. Test xác nhận `up -d --wait`, lọc service, `logs`, `start`, `stop`, `restart`, recreate và `down` theo project.
+- [ ] Hoàn tất mạng, volume, healthcheck và event stream cho các workflow Compose rộng hơn. Buildx, bridge Windows và benchmark so sánh vẫn đang chờ.
 
 ## Hợp đồng tương thích
 
