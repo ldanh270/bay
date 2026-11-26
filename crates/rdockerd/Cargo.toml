@@ -1,0 +1,12 @@
+[package]
+name = "rdockerd"
+version.workspace = true
+edition.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rdocker-engine-api = { path = "../engine-api" }
+rdocker-state = { path = "../state" }
+rdocker-images = { path = "../images" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+libc = "0.2"

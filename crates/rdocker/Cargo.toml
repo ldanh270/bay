@@ -1,0 +1,4 @@
+[package]
+name = "rdocker"
+version.workspace = true
+edition.workspace = true

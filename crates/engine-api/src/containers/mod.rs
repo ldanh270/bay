@@ -1,0 +1,691 @@
+mod exec;
+mod runtime;
+mod stream;
+
+use crate::{EngineState, error, images};
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Query, State, rejection::JsonRejection};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::{StreamExt, stream as futures_stream};
+use rdocker_runtime::{Process, ProcessOptions};
+use rdocker_state::{ContainerRecord, Store};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{convert::Infallible, io, sync::Arc, time::Duration};
+
+pub use runtime::{Runtime, monitor};
+type Failure = (StatusCode, String);
+
+pub(crate) fn routes() -> Router<EngineState> {
+    Router::new()
+        .route("/containers/create", post(create))
+        .route("/containers/json", get(list))
+        .route("/containers/{name}/json", get(inspect))
+        .route("/containers/{name}/start", post(start))
+        .route("/containers/{name}/wait", post(wait))
+        .route("/containers/{name}/attach", post(stream::attach))
+        .route("/containers/{name}/logs", get(stream::logs))
+        .route("/containers/{name}/kill", post(kill))
+        .route("/containers/{name}/stop", post(stop))
+        .route("/containers/{name}/exec", post(exec::create))
+        .route("/exec/{id}/start", post(exec::start))
+        .route("/exec/{id}/json", get(exec::inspect))
+        .route("/containers/{name}", delete(remove))
+}
+
+fn failure(status: StatusCode, message: impl Into<String>) -> Failure {
+    (status, message.into())
+}
+
+fn respond((status, message): Failure) -> Response {
+    error(status, &message)
+}
+
+fn internal(message: impl Into<String>) -> Failure {
+    failure(StatusCode::INTERNAL_SERVER_ERROR, message)
+}
+
+fn invalid(message: impl Into<String>) -> Failure {
+    failure(StatusCode::BAD_REQUEST, message)
+}
+
+fn unsupported(message: impl Into<String>) -> Failure {
+    failure(StatusCode::NOT_IMPLEMENTED, message)
+}
+
+fn runtime(state: &EngineState) -> Result<&Runtime, Failure> {
+    state
+        .runtime
+        .as_ref()
+        .ok_or_else(|| unsupported("OCI runtime unavailable"))
+}
+
+fn container(store: &Store, name: &str, include_removed: bool) -> Result<ContainerRecord, Failure> {
+    store
+        .container(name, include_removed)
+        .map_err(|_| internal("unable to read container metadata"))?
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, format!("No such container: {name}")))
+}
+
+#[derive(Deserialize)]
+struct CreateOptions {
+    name: Option<String>,
+    platform: Option<String>,
+}
+
+async fn create(
+    State(state): State<EngineState>,
+    Query(options): Query<CreateOptions>,
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let runtime = match runtime(&state) {
+        Ok(value) => value.clone(),
+        Err(error) => return respond(error),
+    };
+    let Json(config) = match payload {
+        Ok(value) => value,
+        Err(_) => return respond(invalid("invalid container configuration")),
+    };
+    let image_name = match config["Image"].as_str().filter(|image| !image.is_empty()) {
+        Some(image) => image,
+        None => return respond(invalid("Image is required")),
+    };
+    let image = match images::resolve(&state.store, image_name) {
+        Ok(Some(image)) => image,
+        Ok(None) => {
+            return respond(failure(
+                StatusCode::NOT_FOUND,
+                format!("No such image: {image_name}"),
+            ));
+        }
+        Err(message) => return respond(internal(message)),
+    };
+    if let Err(error) = validate_profile(&config, options.platform.as_deref()) {
+        return respond(error);
+    }
+    let id = match random_id() {
+        Ok(id) => id,
+        Err(_) => return respond(internal("unable to generate container ID")),
+    };
+    let name = options
+        .name
+        .unwrap_or_else(|| format!("rdocker-{}", &id[..12]));
+    if !valid_name(&name) {
+        return respond(invalid("invalid container name"));
+    }
+    let read_only = config["HostConfig"]["ReadonlyRootfs"].as_bool() == Some(true);
+    let process = match resolve_process(&image.config_json, config.clone()) {
+        Ok(process) => process,
+        Err(error) => return respond(error),
+    };
+
+    match tokio::task::spawn_blocking(move || {
+        let reserved = state
+            .store
+            .reserve_container(&id, &name, &image.id, &config.to_string())
+            .map_err(|_| internal("unable to reserve container name"))?;
+        if !reserved {
+            return Err(failure(
+                StatusCode::CONFLICT,
+                format!("container name {name} is already in use"),
+            ));
+        }
+        let prepared = runtime
+            .prepare(&id, &state.blobs, &image, &process, read_only)
+            .map_err(|error| {
+                failure(
+                    if error.kind() == io::ErrorKind::InvalidInput {
+                        StatusCode::BAD_REQUEST
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    },
+                    format!("unable to prepare OCI bundle: {error}"),
+                )
+            })
+            .and_then(|()| {
+                state
+                    .store
+                    .publish_container(&id)
+                    .map_err(|_| internal("unable to publish container"))
+            });
+        if let Err(error) = prepared {
+            let _ = runtime.clear(&id);
+            let _ = state.store.release_reservation(&id);
+            return Err(error);
+        }
+        Ok(id)
+    })
+    .await
+    {
+        Ok(Ok(id)) => {
+            (StatusCode::CREATED, Json(json!({"Id": id, "Warnings": []}))).into_response()
+        }
+        Ok(Err(error)) => respond(error),
+        Err(_) => respond(internal("container preparation interrupted")),
+    }
+}
+
+fn random_id() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn valid_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+
+fn resolve_process(image: &str, config: Value) -> Result<Process, Failure> {
+    let image: Value =
+        serde_json::from_str(image).map_err(|_| internal("invalid stored image configuration"))?;
+    let image_config = image
+        .get("config")
+        .filter(|config| !config.is_null())
+        .cloned()
+        .map(serde_json::from_value::<ProcessOptions>)
+        .transpose()
+        .map_err(|_| internal("invalid image process configuration"))?
+        .unwrap_or_default();
+    let overrides = serde_json::from_value(config)
+        .map_err(|_| invalid("invalid container process configuration"))?;
+    let mut process =
+        Process::resolve(image_config, overrides).map_err(|error| invalid(error.to_string()))?;
+    if !process.env.iter().any(|entry| entry.starts_with("PATH=")) {
+        process.env.insert(
+            0,
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_owned(),
+        );
+    }
+    Ok(process)
+}
+
+fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failure> {
+    if platform.is_some_and(|platform| platform != format!("linux/{}", crate::architecture())) {
+        return Err(unsupported("only the native Linux platform is supported"));
+    }
+    if ["Tty", "OpenStdin", "AttachStdin"]
+        .iter()
+        .any(|key| config[key].as_bool() == Some(true))
+    {
+        return Err(unsupported("TTY and stdin are not supported yet"));
+    }
+    let host = &config["HostConfig"];
+    if host["NetworkMode"].as_str() != Some("none") {
+        return Err(unsupported("the current runtime requires --network none"));
+    }
+    if config["NetworkingConfig"]["EndpointsConfig"]
+        .as_object()
+        .is_some_and(|entries| !entries.is_empty())
+    {
+        return Err(unsupported(
+            "custom network endpoints are not supported yet",
+        ));
+    }
+    for flag in ["Privileged", "PublishAllPorts", "Init"] {
+        if host[flag].as_bool() == Some(true) {
+            return Err(unsupported(format!("{flag} is not supported yet")));
+        }
+    }
+    for field in [
+        "Binds",
+        "Mounts",
+        "VolumesFrom",
+        "CapAdd",
+        "PortBindings",
+        "Devices",
+        "DeviceRequests",
+        "DeviceCgroupRules",
+        "Sysctls",
+        "Ulimits",
+        "ExtraHosts",
+        "Dns",
+        "DnsOptions",
+        "DnsSearch",
+        "Tmpfs",
+    ] {
+        if host[field]
+            .as_array()
+            .is_some_and(|value| !value.is_empty())
+            || host[field]
+                .as_object()
+                .is_some_and(|value| !value.is_empty())
+        {
+            return Err(unsupported(format!("{field} is not supported yet")));
+        }
+    }
+    for field in [
+        "Memory",
+        "MemorySwap",
+        "MemoryReservation",
+        "NanoCpus",
+        "CpuShares",
+        "CpuQuota",
+        "CpuPeriod",
+        "PidsLimit",
+        "BlkioWeight",
+    ] {
+        if host[field].as_i64().is_some_and(|value| value != 0) {
+            return Err(unsupported(format!("{field} is not supported yet")));
+        }
+    }
+    for field in [
+        "PidMode",
+        "UTSMode",
+        "UsernsMode",
+        "CgroupParent",
+        "CpusetCpus",
+        "CpusetMems",
+        "Runtime",
+    ] {
+        if host[field].as_str().is_some_and(|value| !value.is_empty()) {
+            return Err(unsupported(format!("{field} is not supported yet")));
+        }
+    }
+    if host["IpcMode"]
+        .as_str()
+        .is_some_and(|mode| !matches!(mode, "" | "private"))
+        || host["CgroupnsMode"].as_str() == Some("host")
+        || host["RestartPolicy"]["Name"]
+            .as_str()
+            .is_some_and(|policy| !matches!(policy, "" | "no"))
+        || host["SecurityOpt"].as_array().is_some_and(|options| {
+            options.iter().any(|option| {
+                !matches!(
+                    option.as_str(),
+                    Some("no-new-privileges" | "no-new-privileges=true")
+                )
+            })
+        })
+    {
+        return Err(unsupported(
+            "this namespace, restart, or security option is not supported yet",
+        ));
+    }
+    Ok(())
+}
+
+async fn start(State(state): State<EngineState>, Path(name): Path<String>) -> Response {
+    match start_container(&state, &name).await {
+        Ok(status) => status.into_response(),
+        Err(error) => respond(error),
+    }
+}
+
+async fn start_container(state: &EngineState, name: &str) -> Result<StatusCode, Failure> {
+    let runtime = runtime(state)?.clone();
+    let id = container(&state.store, name, false)?.id;
+    if !state
+        .store
+        .claim_start(&id)
+        .map_err(|_| internal("unable to claim container start"))?
+    {
+        let record = container(&state.store, &id, false)?;
+        return if record.status == "running" {
+            Ok(StatusCode::NOT_MODIFIED)
+        } else {
+            Err(failure(
+                StatusCode::CONFLICT,
+                "only a newly created container can be started",
+            ))
+        };
+    }
+    let auto_remove = container(&state.store, &id, false)
+        .ok()
+        .and_then(|record| serde_json::from_str::<Value>(&record.config).ok())
+        .is_some_and(|config| config["HostConfig"]["AutoRemove"].as_bool() == Some(true));
+    match runtime.start_monitor(&id) {
+        Ok(mut child) => {
+            let store = Arc::clone(&state.store);
+            let runtime = runtime.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+                if store
+                    .container(&id, true)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|record| record.exit_code.is_none())
+                {
+                    let stopped = !runtime.ready(&id) || runtime.signal(&id, "KILL").await.is_ok();
+                    fail_start(
+                        &store,
+                        &runtime,
+                        &id,
+                        auto_remove && stopped,
+                        "container monitor exited without a status",
+                    )
+                    .await;
+                }
+            });
+        }
+        Err(error) => {
+            let message = format!("unable to start container monitor: {error}");
+            fail_start(&state.store, &runtime, &id, auto_remove, &message).await;
+            return Err(internal(message));
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let record = container(&state.store, &id, true)?;
+            if record.started {
+                return Ok(StatusCode::NO_CONTENT);
+            }
+            if record.exit_code.is_some() {
+                return Err(internal(
+                    record
+                        .runtime_error
+                        .unwrap_or_else(|| "OCI runtime failed".to_owned()),
+                ));
+            }
+            tokio::time::sleep(stream::POLL).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timed out waiting for OCI runtime",
+        )
+    })?
+}
+
+async fn fail_start(store: &Store, runtime: &Runtime, id: &str, auto_remove: bool, message: &str) {
+    let started = runtime.ready(id);
+    let removed = auto_remove && runtime.remove(id).await.is_ok();
+    let _ = store.finish_container(id, 125, started, Some(message), removed);
+}
+
+#[derive(Deserialize)]
+struct WaitOptions {
+    #[serde(default)]
+    condition: String,
+}
+
+async fn wait(
+    State(state): State<EngineState>,
+    Path(name): Path<String>,
+    Query(options): Query<WaitOptions>,
+) -> Response {
+    if !matches!(
+        options.condition.as_str(),
+        "" | "not-running" | "next-exit" | "removed"
+    ) {
+        return respond(invalid("unknown container wait condition"));
+    }
+    let record = match container(&state.store, &name, true) {
+        Ok(record) => record,
+        Err(error) => return respond(error),
+    };
+    let result = futures_stream::once(async move {
+        let status = wait_status(&state.store, &record.id, &options.condition).await;
+        let body = match status {
+            Ok((status, message)) => {
+                json!({"StatusCode": status, "Error": message.map(|message| json!({"Message": message}))})
+            }
+            Err((_, message)) => json!({"StatusCode": 125, "Error": {"Message": message}}),
+        };
+        Ok::<_, Infallible>(Bytes::from(format!("{body}\n")))
+    });
+    // Docker waits for HTTP headers before starting the container. Flush JSON whitespace now.
+    let body = futures_stream::iter([Ok(Bytes::from_static(b"\n"))]).chain(result);
+    (
+        [("content-type", "application/json")],
+        Body::from_stream(body),
+    )
+        .into_response()
+}
+
+async fn wait_status(
+    store: &Store,
+    id: &str,
+    condition: &str,
+) -> Result<(i64, Option<String>), Failure> {
+    loop {
+        let record = container(store, id, true)?;
+        if record.status == "removed"
+            || (condition != "removed" && record.exit_code.is_some())
+            || (record.status == "exited" && record.runtime_error.is_some())
+        {
+            return Ok((record.exit_code.unwrap_or_default(), record.runtime_error));
+        }
+        if matches!(condition, "" | "not-running") && record.status == "created" {
+            return Ok((0, None));
+        }
+        tokio::time::sleep(stream::POLL).await;
+    }
+}
+
+#[derive(Deserialize)]
+struct ListOptions {
+    #[serde(default)]
+    all: String,
+}
+
+async fn list(State(state): State<EngineState>, Query(options): Query<ListOptions>) -> Response {
+    let records = match state.store.containers() {
+        Ok(records) => records,
+        Err(_) => return respond(internal("unable to list containers")),
+    };
+    let records: Vec<_> = records.into_iter().filter(|record| stream::enabled(&options.all) || record.status == "running")
+        .map(|record| {
+            let config = config(&record);
+            let state = status(&record);
+            json!({"Id": record.id, "Names": [format!("/{}", record.name)], "Image": config["Image"],
+                "ImageID": record.image, "Command": command(&config), "Created": record.created,
+                "Labels": config["Labels"], "State": state, "Status": state, "Ports": []})
+        }).collect();
+    Json(records).into_response()
+}
+
+async fn inspect(State(state): State<EngineState>, Path(name): Path<String>) -> Response {
+    let record = match container(&state.store, &name, false) {
+        Ok(record) => record,
+        Err(error) => return respond(error),
+    };
+    let config = config(&record);
+    let name = format!("/{}", record.name);
+    Json(json!({"Id": record.id, "Name": name, "Image": record.image, "Config": config,
+        "HostConfig": config["HostConfig"], "State": {"Status": status(&record), "Running": record.status == "running",
+            "ExitCode": record.exit_code.unwrap_or_default(), "Error": record.runtime_error.unwrap_or_default()}})).into_response()
+}
+
+fn config(record: &ContainerRecord) -> Value {
+    serde_json::from_str(&record.config).unwrap_or(Value::Null)
+}
+
+fn command(config: &Value) -> String {
+    config["Cmd"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn status(record: &ContainerRecord) -> &str {
+    if record.status == "starting" {
+        "created"
+    } else {
+        &record.status
+    }
+}
+
+#[derive(Deserialize)]
+struct KillOptions {
+    #[serde(default)]
+    signal: String,
+}
+
+async fn kill(
+    State(state): State<EngineState>,
+    Path(name): Path<String>,
+    Query(options): Query<KillOptions>,
+) -> Response {
+    let signal = if options.signal.is_empty() {
+        "KILL"
+    } else {
+        &options.signal
+    };
+    if signal.len() > 12 || !signal.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return respond(invalid("invalid signal"));
+    }
+    let runtime = match runtime(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return respond(error),
+    };
+    let record = match container(&state.store, &name, false) {
+        Ok(record) => record,
+        Err(error) => return respond(error),
+    };
+    if record.status != "running" {
+        return respond(failure(StatusCode::CONFLICT, "container is not running"));
+    }
+    match runtime.signal(&record.id, signal).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => respond(internal(error.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+struct StopOptions {
+    t: Option<i32>,
+}
+
+async fn stop(
+    State(state): State<EngineState>,
+    Path(name): Path<String>,
+    Query(options): Query<StopOptions>,
+) -> Response {
+    let runtime = match runtime(&state) {
+        Ok(runtime) => runtime,
+        Err(error) => return respond(error),
+    };
+    let record = match container(&state.store, &name, false) {
+        Ok(record) => record,
+        Err(error) => return respond(error),
+    };
+    if record.status != "running" {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let config = config(&record);
+    let signal = config["StopSignal"]
+        .as_str()
+        .filter(|signal| !signal.is_empty())
+        .unwrap_or("TERM");
+    let timeout = options
+        .t
+        .or_else(|| {
+            config["StopTimeout"]
+                .as_i64()
+                .and_then(|seconds| i32::try_from(seconds).ok())
+        })
+        .unwrap_or(10);
+    let result = stop_running(&state, runtime, &record.id, signal, timeout).await;
+    match result {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => respond(error),
+    }
+}
+
+async fn stop_running(
+    state: &EngineState,
+    runtime: &Runtime,
+    id: &str,
+    signal: &str,
+    seconds: i32,
+) -> Result<(), Failure> {
+    // Signal names must be passed as arguments without option prefixes.
+    if signal.is_empty()
+        || signal.len() > 12
+        || !signal.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        return Err(invalid("invalid stop signal"));
+    }
+    if let Err(error) = runtime.signal(id, signal).await {
+        if container(&state.store, id, true)?.exit_code.is_some() {
+            return Ok(());
+        }
+        return Err(internal(error.to_string()));
+    }
+    let status = wait_status(&state.store, id, "next-exit");
+    if seconds < 0 {
+        return status.await.map(|_| ());
+    }
+    if let Ok(result) = tokio::time::timeout(Duration::from_secs(seconds as u64), status).await {
+        return result.map(|_| ());
+    }
+    runtime
+        .signal(id, "KILL")
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_status(&state.store, id, "next-exit"),
+    )
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timed out waiting for container to stop",
+        )
+    })?
+    .map(|_| ())
+}
+
+#[derive(Deserialize)]
+struct RemoveOptions {
+    #[serde(default)]
+    force: String,
+}
+
+async fn remove(
+    State(state): State<EngineState>,
+    Path(name): Path<String>,
+    Query(options): Query<RemoveOptions>,
+) -> Response {
+    let result = async {
+        let runtime = runtime(&state)?.clone();
+        let record = container(&state.store, &name, false)?;
+        if record.status == "running" && stream::enabled(&options.force) {
+            stop_running(&state, &runtime, &record.id, "KILL", 5).await?;
+            if container(&state.store, &record.id, true)?.status == "removed" {
+                return Ok(());
+            }
+        }
+        if !state
+            .store
+            .claim_remove(&record.id)
+            .map_err(|_| internal("unable to mark container for removal"))?
+        {
+            return Err(failure(
+                StatusCode::CONFLICT,
+                "container must be stopped before removal",
+            ));
+        }
+        let store = Arc::clone(&state.store);
+        tokio::spawn(async move {
+            runtime
+                .remove(&record.id)
+                .await
+                .map_err(|error| internal(error.to_string()))?;
+            store
+                .complete_remove(&record.id)
+                .map_err(|_| internal("unable to complete container removal"))
+        })
+        .await
+        .map_err(|_| internal("container removal interrupted"))?
+    }
+    .await;
+    match result {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => respond(error),
+    }
+}

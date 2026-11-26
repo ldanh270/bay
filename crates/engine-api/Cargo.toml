@@ -1,0 +1,29 @@
+[package]
+name = "rdocker-engine-api"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+oci-spec = { version = "0.10", default-features = false, features = ["distribution"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rdocker-state = { path = "../state" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+base64 = "0.22"
+rdocker-images = { path = "../images" }
+rdocker-runtime = { path = "../runtime" }
+futures-util = "0.3"
+getrandom = "0.4"
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "process", "time"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"

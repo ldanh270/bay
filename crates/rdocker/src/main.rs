@@ -1,0 +1,52 @@
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+use std::process::Command;
+
+fn main() {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args == [OsStr::new("--version")] || args == [OsStr::new("-v")] {
+        println!("rdocker {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    let docker = env::var_os("RDOCKER_DOCKER_CLI").unwrap_or_else(|| "docker".into());
+    let mut client = Command::new(docker);
+    client
+        .env_remove("DOCKER_CONTEXT")
+        .env("DOCKER_HOST", backend())
+        .args(args);
+
+    #[cfg(unix)]
+    let error = {
+        use std::os::unix::process::CommandExt;
+        client.exec()
+    };
+    #[cfg(not(unix))]
+    let error = match client.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    };
+
+    eprintln!("rdocker: unable to launch the Docker CLI (RDOCKER_DOCKER_CLI): {error}");
+    std::process::exit(if error.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    });
+}
+
+fn backend() -> OsString {
+    if let Some(host) = env::var_os("RDOCKER_HOST").filter(|host| !host.is_empty()) {
+        return host;
+    }
+    if cfg!(windows) {
+        return "npipe:////./pipe/rdocker_engine".into();
+    }
+    let directory = env::var_os("XDG_RUNTIME_DIR")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from("/run/rdocker"), PathBuf::from);
+    let mut host = OsString::from("unix://");
+    host.push(directory.join("rdocker.sock"));
+    host
+}
