@@ -1,0 +1,4 @@
+services:
+  probe:
+    environment:
+      EXTRA: merged

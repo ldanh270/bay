@@ -1,0 +1,15 @@
+services:
+  probe:
+    image: alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+    command: [sh, -c, 'test -n "$$GREETING" && echo "$$GREETING" && sleep 120']
+    environment:
+      GREETING: ${RDOCKER_FIXTURE_GREETING:?provide a fixture greeting}
+    volumes:
+      - data:/data
+    healthcheck:
+      test: [CMD, 'true']
+      interval: 1s
+      timeout: 1s
+      retries: 10
+volumes:
+  data:
