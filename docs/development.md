@@ -1,0 +1,35 @@
+# Phát triển và kiểm thử
+
+[Trang chính](../README.md) · [Kiến trúc](architecture.md) · [Kế hoạch](superpowers/plans/2026-11-25-rdocker-engine.md)
+
+Repo có hai Cargo workspace với lockfile riêng. Engine chạy container trên Linux; desktop có thể build trên Windows. Từ root repo:
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo fmt --all -- --check
+cargo test --manifest-path desktop/Cargo.toml --locked
+cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+cargo doc --manifest-path desktop/Cargo.toml --locked --no-deps --document-private-items
+```
+
+Desktop tests có bài render egui headless, không cần mở cửa sổ. Rustdoc tạo trong `desktop/target/doc/rdocker_desktop/`.
+
+## Tích hợp Linux
+
+Các script tạo state và socket tạm, khởi chạy daemon rồi dọn fixture. Cần Docker CLI Linux trong `PATH` hoặc `RDOCKER_DOCKER_CLI`. Từ root repo sau khi build:
+
+```sh
+sh tests/compat/engine-unix.sh
+export RDOCKER_TEST_IMAGE='alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a'
+RDOCKER_TEST_EXPORT=1 sh tests/compat/engine-unix.sh
+RDOCKER_TEST_STOP=1 RDOCKER_TEST_CONTAINER_RESTART=1 RDOCKER_TEST_RESTART=1 sh tests/compat/run-unix.sh
+```
+
+`engine-unix.sh` kiểm tra socket, version, info và engine ID qua restart. Khi có `RDOCKER_TEST_IMAGE`, script pull và kiểm tra image. `RDOCKER_TEST_EXPORT=1` cần Python 3 và kiểm tra archive, tag và lỗi image thiếu. `run-unix.sh` cần image theo digest, Youki và rootless cgroup setup phù hợp.
+
+Các cờ bổ sung của `run-unix.sh` gồm `RDOCKER_TEST_EXEC=1` để thử exec, `RDOCKER_TEST_START_FAILURE=1` để kiểm tra lỗi startup dự kiến, và `RDOCKER_TEST_FIXTURE_FAILURE=1` khi dùng runtime double `tests/compat/youki-fixture.sh`. Runtime double không chạy tiến trình trong OCI container.
+
+`tests/compat/smoke.py` kiểm tra baseline Docker Engine, gồm fixture Compose/build. Ví dụ `python tests/compat/smoke.py --context default --level build` tạo project Compose và image fixture trên engine được chọn rồi dọn tài nguyên của bài test. Kết quả baseline này không khẳng định Compose/build đã hoạt động trên rdocker.
+
+Benchmark trong `tests/bench/run.py` nhận client, image, số warmup và samples. Xem `python tests/bench/run.py --help` để chọn tham số. So sánh phải dùng cùng host, image digest và điều kiện runtime.
