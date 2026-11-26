@@ -41,6 +41,26 @@ async fn json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn wait_returns_the_first_exit_even_if_the_container_has_started_again() {
+    let state = state();
+    let store = Arc::clone(&state.store);
+    let id = "container-under-test";
+    assert!(store.reserve_container(id, "web", "alpine", "{}").unwrap());
+    store.publish_container(id).unwrap();
+    assert!(store.claim_start(id).unwrap());
+    store.mark_running(id).unwrap();
+    let response = call(&router(state), Method::POST, "/containers/web/wait").await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    store.finish_container(id, 42, true, None, false).unwrap();
+    assert!(store.claim_start(id).unwrap());
+    store.mark_running(id).unwrap();
+    store.finish_container(id, 7, true, None, false).unwrap();
+    assert_eq!(json(response).await["StatusCode"], 42);
+}
+
 #[tokio::test]
 async fn head_ping_advertises_the_linux_api_for_negotiation() {
     let response = request(Method::HEAD, "/_ping").await;

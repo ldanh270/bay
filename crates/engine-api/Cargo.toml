@@ -22,7 +22,7 @@ hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 tempfile = "3"
-tokio = { version = "1", features = ["fs", "io-util", "process", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "process", "sync", "time"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

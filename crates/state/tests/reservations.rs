@@ -115,3 +115,32 @@ fn waiting_by_id_can_read_an_auto_removed_exit_while_the_name_is_reusable() {
         Some(7)
     );
 }
+
+#[test]
+fn starting_again_clears_run_state_and_preserves_exit_results_for_waiters() {
+    let store = Store::open(":memory:").unwrap();
+    assert!(
+        store
+            .reserve_container("id", "web", "alpine", "{}")
+            .unwrap()
+    );
+    store.publish_container("id").unwrap();
+    assert!(store.claim_start("id").unwrap());
+    store.mark_running("id").unwrap();
+    store.finish_container("id", 42, true, None, false).unwrap();
+
+    assert!(store.claim_start("id").unwrap());
+    let second_run = store.container("id", false).unwrap().unwrap();
+    assert_eq!(second_run.status, "starting");
+    assert!(!second_run.started);
+    assert_eq!(second_run.exit_code, None);
+
+    store
+        .finish_container("id", 125, false, Some("failed to start"), false)
+        .unwrap();
+    assert_eq!(store.exit_after("id", 0).unwrap(), Some((42, None)));
+    assert_eq!(
+        store.exit_after("id", second_run.last_exit).unwrap(),
+        Some((125, Some("failed to start".into())))
+    );
+}

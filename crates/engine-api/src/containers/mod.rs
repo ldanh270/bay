@@ -30,6 +30,7 @@ pub(crate) fn routes() -> Router<EngineState> {
         .route("/containers/{name}/logs", get(stream::logs))
         .route("/containers/{name}/kill", post(kill))
         .route("/containers/{name}/stop", post(stop))
+        .route("/containers/{name}/restart", post(restart))
         .route("/containers/{name}/exec", post(exec::create))
         .route("/exec/{id}/start", post(exec::start))
         .route("/exec/{id}/json", get(exec::inspect))
@@ -312,15 +313,29 @@ fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failur
 }
 
 async fn start(State(state): State<EngineState>, Path(name): Path<String>) -> Response {
-    match start_container(&state, &name).await {
+    let result = tokio::spawn(async move {
+        let runtime = runtime(&state)?;
+        let id = container(&state.store, &name, false)?.id;
+        let _guard = runtime.lock_lifecycle(&id).await;
+        let record = container(&state.store, &id, false)?;
+        start_container(&state, runtime, record).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(internal("container start interrupted")));
+    match result {
         Ok(status) => status.into_response(),
         Err(error) => respond(error),
     }
 }
 
-async fn start_container(state: &EngineState, name: &str) -> Result<StatusCode, Failure> {
-    let runtime = runtime(state)?.clone();
-    let id = container(&state.store, name, false)?.id;
+async fn start_container(
+    state: &EngineState,
+    runtime: &Runtime,
+    record: ContainerRecord,
+) -> Result<StatusCode, Failure> {
+    let auto_remove = config(&record)["HostConfig"]["AutoRemove"].as_bool() == Some(true);
+    let last_exit = record.last_exit;
+    let id = record.id;
     if !state
         .store
         .claim_start(&id)
@@ -332,26 +347,26 @@ async fn start_container(state: &EngineState, name: &str) -> Result<StatusCode, 
         } else {
             Err(failure(
                 StatusCode::CONFLICT,
-                "only a newly created container can be started",
+                "container is not in a startable state",
             ))
         };
     }
-    let auto_remove = container(&state.store, &id, false)
-        .ok()
-        .and_then(|record| serde_json::from_str::<Value>(&record.config).ok())
-        .is_some_and(|config| config["HostConfig"]["AutoRemove"].as_bool() == Some(true));
     match runtime.start_monitor(&id) {
         Ok(mut child) => {
             let store = Arc::clone(&state.store);
             let runtime = runtime.clone();
             let id = id.clone();
             tokio::spawn(async move {
-                let _ = child.wait().await;
+                if child.wait().await.is_ok_and(|status| status.success()) {
+                    return;
+                }
                 if store
                     .container(&id, true)
                     .ok()
                     .flatten()
-                    .is_some_and(|record| record.exit_code.is_none())
+                    .is_some_and(|record| {
+                        record.last_exit == last_exit && record.exit_code.is_none()
+                    })
                 {
                     let stopped = !runtime.ready(&id) || runtime.signal(&id, "KILL").await.is_ok();
                     fail_start(
@@ -367,7 +382,10 @@ async fn start_container(state: &EngineState, name: &str) -> Result<StatusCode, 
         }
         Err(error) => {
             let message = format!("unable to start container monitor: {error}");
-            fail_start(&state.store, &runtime, &id, auto_remove, &message).await;
+            let removed = auto_remove && runtime.remove(&id).await.is_ok();
+            let _ = state
+                .store
+                .finish_container(&id, 125, false, Some(&message), removed);
             return Err(internal(message));
         }
     }
@@ -424,7 +442,23 @@ async fn wait(
         Err(error) => return respond(error),
     };
     let result = futures_stream::once(async move {
-        let status = wait_status(&state.store, &record.id, &options.condition).await;
+        let status = match (options.condition.as_str(), record.status.as_str()) {
+            ("" | "not-running", "created") => Ok((0, None)),
+            ("" | "not-running", _) if record.exit_code.is_some() => {
+                Ok((record.exit_code.unwrap_or_default(), record.runtime_error))
+            }
+            (_, "removed") => Ok((record.exit_code.unwrap_or_default(), record.runtime_error)),
+            ("removed", _) => wait_status(&state.store, &record.id, "removed", None).await,
+            _ => {
+                wait_status(
+                    &state.store,
+                    &record.id,
+                    &options.condition,
+                    Some(record.last_exit),
+                )
+                .await
+            }
+        };
         let body = match status {
             Ok((status, message)) => {
                 json!({"StatusCode": status, "Error": message.map(|message| json!({"Message": message}))})
@@ -446,17 +480,25 @@ async fn wait_status(
     store: &Store,
     id: &str,
     condition: &str,
+    after: Option<i64>,
 ) -> Result<(i64, Option<String>), Failure> {
     loop {
         let record = container(store, id, true)?;
+        if let Some(sequence) = after
+            && record.last_exit > sequence
+            && let Some(exit) = store
+                .exit_after(id, sequence)
+                .map_err(|_| internal("unable to read container exit status"))?
+        {
+            return Ok(exit);
+        }
         if record.status == "removed"
-            || (condition != "removed" && record.exit_code.is_some())
-            || (record.status == "exited" && record.runtime_error.is_some())
+            || (after.is_none() && condition != "removed" && record.exit_code.is_some())
+            || (condition == "removed"
+                && record.status == "exited"
+                && record.runtime_error.is_some())
         {
             return Ok((record.exit_code.unwrap_or_default(), record.runtime_error));
-        }
-        if matches!(condition, "" | "not-running") && record.status == "created" {
-            return Ok((0, None));
         }
         tokio::time::sleep(stream::POLL).await;
     }
@@ -557,6 +599,31 @@ async fn kill(
 #[derive(Deserialize)]
 struct StopOptions {
     t: Option<i32>,
+    signal: Option<String>,
+}
+
+impl StopOptions {
+    fn resolve<'a>(&'a self, config: &'a Value) -> (&'a str, i32) {
+        let signal = self
+            .signal
+            .as_deref()
+            .filter(|signal| !signal.is_empty())
+            .or_else(|| {
+                config["StopSignal"]
+                    .as_str()
+                    .filter(|signal| !signal.is_empty())
+            })
+            .unwrap_or("TERM");
+        let timeout = self
+            .t
+            .or_else(|| {
+                config["StopTimeout"]
+                    .as_i64()
+                    .and_then(|seconds| i32::try_from(seconds).ok())
+            })
+            .unwrap_or(10);
+        (signal, timeout)
+    }
 }
 
 async fn stop(
@@ -564,33 +631,53 @@ async fn stop(
     Path(name): Path<String>,
     Query(options): Query<StopOptions>,
 ) -> Response {
-    let runtime = match runtime(&state) {
-        Ok(runtime) => runtime,
-        Err(error) => return respond(error),
-    };
-    let record = match container(&state.store, &name, false) {
-        Ok(record) => record,
-        Err(error) => return respond(error),
-    };
-    if record.status != "running" {
-        return StatusCode::NOT_MODIFIED.into_response();
+    let result = async {
+        let runtime = runtime(&state)?;
+        let id = container(&state.store, &name, false)?.id;
+        let _guard = runtime.lock_lifecycle(&id).await;
+        let record = container(&state.store, &id, false)?;
+        if record.status != "running" {
+            return Ok(StatusCode::NOT_MODIFIED);
+        }
+        let config = config(&record);
+        let (signal, timeout) = options.resolve(&config);
+        stop_running(&state, runtime, &id, signal, timeout).await?;
+        Ok(StatusCode::NO_CONTENT)
     }
-    let config = config(&record);
-    let signal = config["StopSignal"]
-        .as_str()
-        .filter(|signal| !signal.is_empty())
-        .unwrap_or("TERM");
-    let timeout = options
-        .t
-        .or_else(|| {
-            config["StopTimeout"]
-                .as_i64()
-                .and_then(|seconds| i32::try_from(seconds).ok())
-        })
-        .unwrap_or(10);
-    let result = stop_running(&state, runtime, &record.id, signal, timeout).await;
+    .await;
     match result {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(status) => status.into_response(),
+        Err(error) => respond(error),
+    }
+}
+
+async fn restart(
+    State(state): State<EngineState>,
+    Path(name): Path<String>,
+    Query(options): Query<StopOptions>,
+) -> Response {
+    let result = tokio::spawn(async move {
+        let runtime = runtime(&state)?;
+        let id = container(&state.store, &name, false)?.id;
+        let _guard = runtime.lock_lifecycle(&id).await;
+        let mut record = container(&state.store, &id, false)?;
+        let config = config(&record);
+        if config["HostConfig"]["AutoRemove"].as_bool() == Some(true) {
+            return Err(unsupported(
+                "restart is not supported for auto-remove containers",
+            ));
+        }
+        if record.status == "running" {
+            let (signal, timeout) = options.resolve(&config);
+            stop_running(&state, runtime, &id, signal, timeout).await?;
+            record = container(&state.store, &id, false)?;
+        }
+        start_container(&state, runtime, record).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(internal("container restart interrupted")));
+    match result {
+        Ok(status) => status.into_response(),
         Err(error) => respond(error),
     }
 }
@@ -615,7 +702,7 @@ async fn stop_running(
         }
         return Err(internal(error.to_string()));
     }
-    let status = wait_status(&state.store, id, "next-exit");
+    let status = wait_status(&state.store, id, "not-running", None);
     if seconds < 0 {
         return status.await.map(|_| ());
     }
@@ -628,7 +715,7 @@ async fn stop_running(
         .map_err(|error| internal(error.to_string()))?;
     tokio::time::timeout(
         Duration::from_secs(5),
-        wait_status(&state.store, id, "next-exit"),
+        wait_status(&state.store, id, "not-running", None),
     )
     .await
     .map_err(|_| {
@@ -653,7 +740,9 @@ async fn remove(
 ) -> Response {
     let result = async {
         let runtime = runtime(&state)?.clone();
-        let record = container(&state.store, &name, false)?;
+        let id = container(&state.store, &name, false)?.id;
+        let guard = runtime.lock_lifecycle(&id).await;
+        let record = container(&state.store, &id, false)?;
         if record.status == "running" && stream::enabled(&options.force) {
             stop_running(&state, &runtime, &record.id, "KILL", 5).await?;
             if container(&state.store, &record.id, true)?.status == "removed" {
@@ -672,6 +761,7 @@ async fn remove(
         }
         let store = Arc::clone(&state.store);
         tokio::spawn(async move {
+            let _guard = guard;
             runtime
                 .remove(&record.id)
                 .await

@@ -17,6 +17,7 @@
 - [x] Xác nhận lỗi startup của Youki 0.8.0 thật được trả về Docker CLI. `--rm` dọn container, bundle và OCI state còn sót lại sau lỗi cgroup.
 - [x] Nghiệm thu `run --rm`, `stop` và container detached qua lần khởi động lại Engine với Youki 0.8.0 thật. Docker CLI 29.8.2 chạy trong Ubuntu 24.04.5 trên WSL 2 với systemd cgroup v2, `--network none` và một UID/GID map. `wait`, `logs` và `rm` vẫn hoạt động sau khi Engine khởi động lại.
 - [x] Đo `run --rm` với Alpine đã cache trên Ubuntu WSL 2. Bản debug chạy từ ext4, làm nóng 10 lượt và đo 100 lượt. Kết quả p50 là 765,4 ms và p95 là 816,3 ms.
+- [x] Nghiệm thu `docker restart` và `docker start` cho container giữ lại sau khi thoát, dùng Youki 0.8.0 rootless trên WSL 2. ID, filesystem và log được giữ qua các lần chạy. Ca kiểm thử kiểm tra cả `--signal` và `--timeout=0`. `wait` đang chờ nhận mã thoát của lần chạy đã đăng ký, kể cả khi container đã chạy lại.
 - [ ] Nghiệm thu `exec` với Youki thật. Youki 0.8.0 trả `EPERM` tại bước vào PID namespace với tài khoản rootless trên WSL 2, kể cả khi gọi Youki CLI trực tiếp. TTY, stdin, port, volume và mạng mặc định vẫn cần triển khai.
 - [ ] Hoàn tất API vòng đời, Compose, Buildx, bridge Windows và benchmark so sánh. Các workflow Compose và build trong bộ đối chiếu hiện mới được xác nhận trên Docker Engine.
 

@@ -130,6 +130,7 @@ async fn reader(
         file,
         follow,
         id: record.id,
+        last_exit: record.last_exit,
         store: Arc::clone(&state.store),
         stdout: both || enabled(&options.stdout),
         stderr: both || enabled(&options.stderr),
@@ -144,6 +145,7 @@ struct Reader {
     file: File,
     store: Arc<Store>,
     id: String,
+    last_exit: i64,
     follow: bool,
     stdout: bool,
     stderr: bool,
@@ -170,7 +172,9 @@ fn frames(reader: Reader) -> impl Stream<Item = io::Result<Bytes>> {
                         .container(&reader.id, true)
                         .map_err(io::Error::other)?;
                     terminal_read = record.is_none_or(|record| {
-                        record.exit_code.is_some() || record.status == "removed"
+                        record.exit_code.is_some()
+                            || record.last_exit > reader.last_exit
+                            || record.status == "removed"
                     });
                     if !terminal_read {
                         tokio::time::sleep(POLL).await;

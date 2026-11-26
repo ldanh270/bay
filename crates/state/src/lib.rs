@@ -28,6 +28,7 @@ pub struct ContainerRecord {
     pub runtime_error: Option<String>,
     pub started: bool,
     pub created: i64,
+    pub last_exit: i64,
 }
 
 pub struct ExecRecord {
@@ -39,7 +40,9 @@ pub struct ExecRecord {
 }
 
 const CONTAINERS: &str = "SELECT c.id, c.name, c.image, c.config, c.status,
-    r.exit_code, r.error, r.started, r.created FROM containers c JOIN container_runs r ON r.id = c.id";
+    r.exit_code, r.error, r.started, r.created,
+    coalesce((SELECT max(sequence) FROM container_exits WHERE container_id = c.id), 0)
+    FROM containers c JOIN container_runs r ON r.id = c.id";
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> rusqlite::Result<Self> {
@@ -67,6 +70,13 @@ impl Store {
                  started INTEGER NOT NULL DEFAULT 0,
                  exit_code INTEGER,
                  error TEXT
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS container_exits (
+                 container_id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
+                 sequence INTEGER NOT NULL,
+                 exit_code INTEGER NOT NULL,
+                 error TEXT,
+                 PRIMARY KEY (container_id, sequence)
              ) STRICT;
              CREATE TABLE IF NOT EXISTS execs (
                  id TEXT PRIMARY KEY,
@@ -176,10 +186,21 @@ impl Store {
     }
 
     pub fn claim_start(&self, id: &str) -> rusqlite::Result<bool> {
-        Ok(self.connection()?.execute(
-            "UPDATE containers SET status = 'starting' WHERE id = ? AND status = 'created'",
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
+        if tx.execute(
+            "UPDATE containers SET status = 'starting' WHERE id = ? AND status IN ('created', 'exited')",
             [id],
-        )? == 1)
+        )? == 0
+        {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE container_runs SET started = 0, exit_code = NULL, error = NULL WHERE id = ?",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn mark_running(&self, id: &str) -> rusqlite::Result<()> {
@@ -211,8 +232,25 @@ impl Store {
             params![id, removed],
         )? == 1 {
             tx.execute("UPDATE container_runs SET exit_code = ?2, started = ?3, error = ?4 WHERE id = ?1", params![id, status, started, error])?;
+            tx.execute(
+                "INSERT INTO container_exits (container_id, sequence, exit_code, error)
+                 SELECT ?1, coalesce(max(sequence), 0) + 1, ?2, ?3 FROM container_exits WHERE container_id = ?1",
+                params![id, status, error],
+            )?;
         }
         tx.commit()
+    }
+
+    pub fn exit_after(
+        &self,
+        id: &str,
+        sequence: i64,
+    ) -> rusqlite::Result<Option<(i64, Option<String>)>> {
+        self.connection()?.query_row(
+            "SELECT exit_code, error FROM container_exits WHERE container_id = ?1 AND sequence > ?2 ORDER BY sequence LIMIT 1",
+            params![id, sequence],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()
     }
 
     pub fn claim_remove(&self, id: &str) -> rusqlite::Result<bool> {
@@ -347,5 +385,6 @@ fn container_record(row: &Row<'_>) -> rusqlite::Result<ContainerRecord> {
         runtime_error: row.get(6)?,
         started: row.get(7)?,
         created: row.get(8)?,
+        last_exit: row.get(9)?,
     })
 }

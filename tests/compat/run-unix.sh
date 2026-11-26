@@ -101,6 +101,45 @@ if [ "${RDOCKER_TEST_STOP:-0}" = 1 ]; then
     printf 'Stop honored the configured signal, persisted timeout, and CLI override\n'
 fi
 
+if [ "${RDOCKER_TEST_CONTAINER_RESTART:-0}" = 1 ]; then
+    wait_for_boots() {
+        expected_boots=$1
+        attempts=0
+        until [ "$("$client" logs "$active_id" | grep -c '^boot$' || true)" = "$expected_boots" ]; do
+            attempts=$((attempts + 1))
+            test "$attempts" -lt 50
+            sleep 0.1
+        done
+    }
+    active_id=$(timeout 25 "$client" run -d --name probe-container-restart --pull=never --network=none \
+        --cap-drop=ALL --stop-timeout=2 --stop-signal=SIGTERM "$image" sh -c '
+        [ ! -e /root/rdocker-restart ] || echo preserved
+        touch /root/rdocker-restart
+        trap "echo stopped; exit 42" USR1
+        trap "" TERM
+        echo boot
+        while :; do sleep 0.1; done' rdocker-container-restart)
+    wait_for_boots 1
+    timeout 10 "$client" restart --signal=SIGUSR1 --timeout=2 probe-container-restart >/dev/null
+    wait_for_boots 2
+    test "$("$client" inspect "$active_id" --format '{{.State.Running}}')" = true
+    "$client" logs "$active_id" > "$directory/stdout"
+    grep -qx stopped "$directory/stdout"
+    grep -qx preserved "$directory/stdout"
+    timeout 10 "$client" restart --timeout=0 "$active_id" >/dev/null
+    wait_for_boots 3
+    timeout 10 "$client" stop --timeout=0 "$active_id" >/dev/null
+    timeout 10 "$client" restart "$active_id" >/dev/null
+    wait_for_boots 4
+    timeout 10 "$client" stop --timeout=0 "$active_id" >/dev/null
+    timeout 10 "$client" start "$active_id" >/dev/null
+    wait_for_boots 5
+    timeout 10 "$client" rm -f "$active_id" >/dev/null
+    active_id=''
+    check_removed
+    printf 'Container restart preserved identity, filesystem and logs, and honored signal and timeout overrides\n'
+fi
+
 if [ "${RDOCKER_TEST_RESTART:-0}" = 1 ]; then
     active_id=$(timeout 25 "$client" run -d --name probe-restart --pull=never --network=none --read-only \
         --cap-drop=ALL "$image" sh -c 'sleep 4; printf "pid=%s\n" "$$"; printf "diagnostic\n" >&2; exit 7' rdocker-hold)

@@ -2,7 +2,9 @@ use rdocker_images::{BlobStore, rootfs::apply_layer};
 use rdocker_runtime::{Process, bundle::write_rootless};
 use rdocker_state::{ImageRecord, Store};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use std::{
     env, fs, io,
@@ -11,14 +13,17 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 const BUFFER_SIZE: usize = 16 * 1024;
+type LifecycleLocks = Mutex<HashMap<String, Weak<AsyncMutex<()>>>>;
 
 #[derive(Clone)]
 pub struct Runtime {
     root: PathBuf,
     daemon: PathBuf,
     youki: PathBuf,
+    lifecycle_locks: Arc<LifecycleLocks>,
 }
 
 impl Runtime {
@@ -29,7 +34,23 @@ impl Runtime {
             root: root.to_owned(),
             daemon,
             youki: env::var_os("RDOCKER_YOUKI").map_or_else(|| "youki".into(), PathBuf::from),
+            lifecycle_locks: Arc::default(),
         })
+    }
+
+    pub(super) async fn lock_lifecycle(&self, id: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.lifecycle_locks.lock().expect("lifecycle lock map");
+            locks.retain(|_, lock| lock.strong_count() != 0);
+            if let Some(lock) = locks.get(id).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(AsyncMutex::new(()));
+                locks.insert(id.to_owned(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        lock.lock_owned().await
     }
 
     pub(super) fn bundle(&self, id: &str) -> PathBuf {
@@ -70,6 +91,10 @@ impl Runtime {
     }
 
     pub(super) fn start_monitor(&self, id: &str) -> io::Result<tokio::process::Child> {
+        match fs::remove_file(self.bundle(id).join("pid")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
         let mut command = std::process::Command::new(&self.daemon);
         command
             .args(["--monitor", id, "--data-root"])
@@ -92,6 +117,13 @@ impl Runtime {
     }
 
     pub(super) async fn remove(&self, id: &str) -> io::Result<()> {
+        self.delete_oci(id).await?;
+        let runtime = self.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || runtime.clear(&id)).await?
+    }
+
+    async fn delete_oci(&self, id: &str) -> io::Result<()> {
         // Youki normally removes its own state. A failed run can leave it behind.
         match tokio::fs::symlink_metadata(self.root.join("oci").join(id)).await {
             Ok(_) => {
@@ -111,9 +143,7 @@ impl Runtime {
             Err(error) => return Err(error),
         }
 
-        let runtime = self.clone();
-        let id = id.to_owned();
-        tokio::task::spawn_blocking(move || runtime.clear(&id)).await?
+        Ok(())
     }
 
     pub(super) fn command(&self) -> Command {
@@ -174,6 +204,7 @@ async fn run(
     store: &Store,
     id: &str,
 ) -> io::Result<(i64, bool, Option<String>)> {
+    runtime.delete_oci(id).await?;
     let bundle = runtime.bundle(id);
     let mut output = tokio::fs::OpenOptions::new()
         .append(true)
