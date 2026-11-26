@@ -1,19 +1,25 @@
-//! Desktop shell, navigation and dispatch of interactions to the application.
+//! Native window shell and dispatch of view interactions to the application.
 
 use crate::app::Dashboard;
-use crate::engine::{Connection, EngineClient};
-use eframe::egui::{self, Button, Color32, Frame, RichText, Stroke, Ui, vec2};
+use crate::engine::{Action, Connection, EngineClient};
+use eframe::egui::{self, Frame, RichText, Ui};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod chrome;
+mod connection;
+mod containers;
 mod dialogs;
+mod images;
 mod resources;
 mod theme;
 
-use dialogs::Dialog;
-use theme::{
-    DANGER, GREEN, INK, MINT, PAPER, SIDE_TEXT, card, field, primary_button, status, style,
-};
+use chrome::HeaderEvent;
+use dialogs::{Dialog, DialogResult};
+use resources::ResourceEvent;
+use theme::{INK, MUTED, PAPER, card};
+
+const PROFILE_KEY: &str = "connection";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -32,12 +38,13 @@ impl Page {
     }
 }
 
-/// Native window state for resource pages and connection settings.
+/// Owns presentation state and routes user intents to the background dashboard.
 pub struct Desktop {
     dashboard: Dashboard,
     connect: fn(Connection) -> Arc<dyn EngineClient>,
     connection: Connection,
     draft: Connection,
+    connection_error: Option<String>,
     persist: bool,
     page: Page,
     search: String,
@@ -46,17 +53,20 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// Applies the theme and starts an asynchronous read of the chosen profile.
+    /// Applies the theme and starts fetching the inventory for the chosen profile.
+    ///
+    /// An explicit startup profile takes precedence over persisted settings and
+    /// is scoped to this instance of the app.
     pub fn new(
         context: &eframe::CreationContext<'_>,
         profile: Option<Connection>,
         connect: fn(Connection) -> Arc<dyn EngineClient>,
     ) -> Self {
-        style(&context.egui_ctx);
+        theme::style(&context.egui_ctx);
         let persist = profile.is_none();
         let stored = context
             .storage
-            .and_then(|storage| eframe::get_value(storage, "connection"));
+            .and_then(|storage| eframe::get_value(storage, PROFILE_KEY));
         let connection = profile.or(stored).unwrap_or_default();
         let mut dashboard = Dashboard::new(connect(connection.clone()));
         dashboard.refresh();
@@ -65,6 +75,7 @@ impl Desktop {
             connect,
             draft: connection.clone(),
             connection,
+            connection_error: None,
             persist,
             page: Page::Containers,
             search: String::new(),
@@ -73,203 +84,159 @@ impl Desktop {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            Frame::new()
-                .fill(MINT)
-                .corner_radius(6)
-                .inner_margin(8)
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("r_")
-                            .monospace()
-                            .strong()
-                            .size(17.0)
-                            .color(INK),
-                    );
-                });
-            ui.label(
-                RichText::new("rdocker")
-                    .size(23.0)
-                    .strong()
-                    .color(SIDE_TEXT),
-            );
-        });
-        ui.add_space(34.0);
-        for page in [Page::Containers, Page::Images, Page::Connection] {
-            let selected = self.page == page;
-            let color = if selected { INK } else { SIDE_TEXT };
-            let fill = if selected { MINT } else { INK };
-            let nav = Button::new(RichText::new(page.title()).size(15.0).color(color))
-                .fill(fill)
-                .stroke(Stroke::NONE)
-                .min_size(vec2(ui.available_width(), 36.0));
-            if ui.add(nav).clicked() {
-                if self.page != page {
-                    self.search.clear();
-                }
-                self.page = page;
-            }
+    fn navigate(&mut self, page: Page) {
+        if self.page != page {
+            self.search.clear();
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            let target = self.connection.distro.trim();
-            let target = if cfg!(windows) && target.is_empty() {
-                "Default WSL distro"
-            } else if cfg!(windows) {
-                target
-            } else {
-                "Local Unix socket"
-            };
-            ui.label(RichText::new(target).size(12.0).color(SIDE_TEXT));
-            if let Some(snapshot) = self
-                .dashboard
-                .snapshot
-                .as_ref()
-                .filter(|_| self.dashboard.online)
-            {
-                status(ui, &format!("Engine {}", snapshot.version), MINT);
-            } else if self.dashboard.busy().is_some() {
-                status(ui, "Connecting", SIDE_TEXT);
-            } else {
-                status(ui, "Engine offline", SIDE_TEXT);
-            }
-        });
+        self.page = page;
+    }
+
+    fn apply_connection(&mut self) {
+        if let Err(message) = self.draft.validate() {
+            self.connection_error = Some(message);
+            return;
+        }
+        self.connection_error = None;
+        self.connection = self.draft.clone();
+        self.selected = None;
+        self.dashboard
+            .connect((self.connect)(self.connection.clone()));
+        self.navigate(Page::Containers);
+    }
+
+    fn target_label(&self) -> &str {
+        if !cfg!(windows) {
+            "Local Unix socket"
+        } else if self.connection.distro.is_empty() {
+            "Default WSL distro"
+        } else {
+            &self.connection.distro
+        }
     }
 
     fn page(&mut self, ui: &mut Ui) {
         let busy = self.dashboard.busy().is_some();
         let ready = self.dashboard.online && !busy;
-        egui::ScrollArea::vertical().id_salt("page").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.page.title()).size(36.0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.page != Page::Connection
-                        && ui.add_enabled(!busy, Button::new("Refresh")).clicked()
-                    {
-                        self.dashboard.refresh();
-                    }
-                    match self.page {
-                        Page::Containers
-                            if primary_button(ui, ready, "Run container").clicked() =>
-                        {
-                            self.open_run(String::new());
-                        }
-                        Page::Images if primary_button(ui, ready, "Pull image").clicked() => {
-                            self.dialog = Some(Dialog::Pull(String::new()));
-                        }
-                        _ => {}
-                    }
-                });
-            });
-            ui.add_space(10.0);
-            if let Some(operation) = self.dashboard.busy() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(operation);
-                });
+        match chrome::heading(ui, self.page, ready, busy) {
+            Some(HeaderEvent::Refresh) => self.dashboard.refresh(),
+            Some(HeaderEvent::Primary) if self.page == Page::Images => {
+                self.dialog = Some(Dialog::Pull(String::new()));
             }
-            if let Some(notice) = self.dashboard.notice {
-                ui.colored_label(GREEN, notice);
+            Some(HeaderEvent::Primary) => self.dialog = Some(Dialog::run(String::new())),
+            None => {}
+        }
+        ui.add_space(8.0);
+        let error = if self.page == Page::Connection {
+            self.connection_error
+                .as_deref()
+                .or(self.dashboard.error.as_deref())
+        } else {
+            self.dashboard.error.as_deref()
+        };
+        chrome::feedback(ui, self.dashboard.busy(), self.dashboard.notice, error);
+        if self.page == Page::Connection {
+            if connection::form(ui, &mut self.draft, busy) {
+                self.apply_connection();
             }
-            if let Some(error) = self.dashboard.error.as_deref() {
-                Frame::new()
-                    .fill(Color32::from_rgb(249, 229, 221))
-                    .corner_radius(7)
-                    .inner_margin(12)
-                    .show(ui, |ui| {
-                        ui.colored_label(DANGER, error);
-                    });
+            return;
+        }
+        let Some(snapshot) = &self.dashboard.snapshot else {
+            if !busy {
+                self.connect_prompt(ui);
             }
-            ui.add_space(15.0);
-            match self.page {
-                Page::Connection => self.connection_page(ui, busy),
-                Page::Containers | Page::Images if self.dashboard.snapshot.is_none() => {
-                    if !busy {
-                        card().show(ui, |ui| {
-                            ui.label(RichText::new("Connect to rdockerd").size(19.0).strong());
-                            ui.label(
-                                "Choose the engine connection and make sure rdockerd is running.",
-                            );
-                            if ui.button("Open connection settings").clicked() {
-                                self.page = Page::Connection;
-                            }
-                        });
-                    }
+            return;
+        };
+        if !self.dashboard.online {
+            ui.label(RichText::new("Showing the last successful inventory.").color(MUTED));
+        }
+        let next = if self.page == Page::Containers {
+            containers::page(
+                ui,
+                &snapshot.containers,
+                &mut self.search,
+                &mut self.selected,
+                self.dashboard.logs.as_ref(),
+                ready,
+            )
+        } else {
+            images::page(ui, &snapshot.images, &mut self.search, ready)
+        };
+        if let Some(next) = next {
+            match next {
+                ResourceEvent::Run(image) => self.dialog = Some(Dialog::run(image)),
+                ResourceEvent::Apply(action) => self.dashboard.perform(action),
+                ResourceEvent::ReadLogs(id) => self.dashboard.read_logs(id),
+                ResourceEvent::ConfirmRemoval { name, action } => {
+                    self.dialog = Some(Dialog::Remove { name, action })
                 }
-                Page::Containers => self.container_page(ui, ready),
-                Page::Images => self.image_page(ui, ready),
             }
-        });
+        }
     }
 
-    fn connection_page(&mut self, ui: &mut Ui, busy: bool) {
+    fn connect_prompt(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label("Settings apply to a running rdockerd engine.");
-            ui.add_space(9.0);
-            if cfg!(windows) {
-                field(
-                    ui,
-                    "WSL distribution",
-                    &mut self.draft.distro,
-                    "Default distribution when blank",
-                );
-                field(
-                    ui,
-                    "WSL user",
-                    &mut self.draft.user,
-                    "Default user when blank",
-                );
-            }
-            field(
-                ui,
-                "rdocker executable",
-                &mut self.draft.client,
-                "rdocker or an absolute Linux path",
-            );
-            field(
-                ui,
-                "Docker CLI executable (optional)",
-                &mut self.draft.docker_cli,
-                "docker on PATH when blank",
-            );
-            field(
-                ui,
-                "Unix socket (optional)",
-                &mut self.draft.socket,
-                "/run/user/1000/rdocker.sock",
-            );
-            ui.add_space(10.0);
-            if primary_button(ui, !busy, "Apply and connect").clicked() {
-                match self.draft.validate() {
-                    Ok(()) => {
-                        self.connection = self.draft.clone();
-                        self.selected = None;
-                        self.dashboard
-                            .connect((self.connect)(self.connection.clone()));
-                        self.page = Page::Containers;
-                    }
-                    Err(message) => self.dashboard.error = Some(message),
-                }
+            ui.label(RichText::new("Connect to rdockerd").size(20.0).strong());
+            ui.label("Choose the engine connection and make sure rdockerd is running.");
+            if ui.button("Open connection settings").clicked() {
+                self.navigate(Page::Connection);
             }
         });
     }
-}
 
-impl Desktop {
     fn render(&mut self, ui: &mut Ui) {
         self.dashboard.poll();
-        egui::Panel::left("navigation")
-            .exact_size(190.0)
+        if self.page != Page::Connection
+            && self.dialog.is_none()
+            && self.dashboard.busy().is_none()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+        {
+            self.dashboard.refresh();
+        }
+        let version = self
+            .dashboard
+            .snapshot
+            .as_ref()
+            .filter(|_| self.dashboard.online)
+            .map(|snapshot| snapshot.version.as_str());
+        let page = egui::Panel::left("navigation")
+            .exact_size(182.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(INK).inner_margin(18))
-            .show(ui, |ui| self.sidebar(ui));
+            .frame(Frame::new().fill(INK).inner_margin(17))
+            .show(ui, |ui| {
+                chrome::navigation(
+                    ui,
+                    self.page,
+                    self.target_label(),
+                    version,
+                    self.dashboard.busy().is_some(),
+                )
+            })
+            .inner;
+        if let Some(page) = page {
+            self.navigate(page);
+        }
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(PAPER).inner_margin(26))
-            .show(ui, |ui| self.page(ui));
+            .frame(Frame::new().fill(PAPER).inner_margin(24))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page.title())
+                    .show(ui, |ui| self.page(ui));
+            });
         let ctx = ui.ctx();
-        self.show_dialog(ctx);
+        if let Some(dialog) = self.dialog.take() {
+            match dialog.show(ctx) {
+                DialogResult::Open(dialog) => self.dialog = Some(dialog),
+                DialogResult::Submitted(action) => {
+                    if matches!(&action, Action::Run { .. }) {
+                        self.navigate(Page::Containers);
+                        self.search.clear();
+                    }
+                    self.dashboard.perform(action);
+                }
+                DialogResult::Closed => {}
+            }
+        }
         if self.dashboard.busy().is_some() {
             ctx.request_repaint_after(Duration::from_millis(75));
         }
@@ -283,7 +250,7 @@ impl eframe::App for Desktop {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.persist {
-            eframe::set_value(storage, "connection", &self.connection);
+            eframe::set_value(storage, PROFILE_KEY, &self.connection);
         }
     }
 }
@@ -307,7 +274,12 @@ mod tests {
         }
     }
 
-    fn visible_labels(page: Page) -> Vec<String> {
+    struct Widget {
+        label: String,
+        origin: Option<(f64, f64)>,
+    }
+
+    fn visible_widgets(page: Page, width: f32, search: &str) -> Vec<Widget> {
         let profile = Connection::default();
         let mut dashboard = Dashboard::new(Arc::new(TestEngine));
         dashboard.online = true;
@@ -331,19 +303,20 @@ mod tests {
             connect: |_| Arc::new(TestEngine),
             connection: profile.clone(),
             draft: profile,
+            connection_error: None,
             persist: false,
             page,
-            search: String::new(),
+            search: search.into(),
             selected: None,
             dialog: None,
         };
         let context = egui::Context::default();
-        style(&context);
+        theme::style(&context);
         context.enable_accesskit();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                vec2(880.0, 560.0),
+                egui::vec2(width, 540.0),
             )),
             ..Default::default()
         };
@@ -356,7 +329,20 @@ mod tests {
             .expect("accessibility tree")
             .nodes
             .into_iter()
-            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .filter_map(|(_, node)| {
+                let label = node.label().or_else(|| node.value())?.to_owned();
+                Some(Widget {
+                    label,
+                    origin: node.bounds().map(|bounds| (bounds.x0, bounds.y0)),
+                })
+            })
+            .collect()
+    }
+
+    fn visible_labels(page: Page, width: f32, search: &str) -> Vec<String> {
+        visible_widgets(page, width, search)
+            .into_iter()
+            .map(|widget| widget.label)
             .collect()
     }
 
@@ -374,13 +360,49 @@ mod tests {
                 ],
             ),
         ] {
-            let labels = visible_labels(page);
-            for label in required {
-                assert!(
-                    labels.iter().any(|value| value == label),
-                    "missing {label} in {labels:?}"
-                );
+            for width in [800.0, 1150.0] {
+                let labels = visible_labels(page, width, "");
+                for label in required {
+                    assert!(
+                        labels.iter().any(|value| value == label),
+                        "missing {label} at width {width} in {labels:?}"
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn filtering_out_a_container_hides_its_inspector_actions() {
+        let labels = visible_labels(Page::Containers, 1150.0, "not-in-inventory");
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "No resources match this filter.")
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|label| ["Restart", "Read logs"].contains(&label.as_str()))
+        );
+    }
+
+    #[test]
+    fn the_inspector_stacks_at_the_minimum_width_and_moves_right_in_a_wide_window() {
+        fn layout(width: f32) -> ((f64, f64), (f64, f64)) {
+            let widgets = visible_widgets(Page::Containers, width, "");
+            let origin = |label: &str| {
+                widgets
+                    .iter()
+                    .find(|widget| widget.label == label)
+                    .and_then(|widget| widget.origin)
+                    .unwrap_or_else(|| panic!("missing bounds for {label} at width {width}"))
+            };
+            (origin("State"), origin("Container details"))
+        }
+        let (table, inspector) = layout(800.0);
+        assert!(inspector.1 > table.1 && inspector.0 < table.0);
+        let (table, inspector) = layout(1150.0);
+        assert!(inspector.0 > table.0);
     }
 }

@@ -38,7 +38,14 @@ On Windows, start `rdockerd` as your regular user in a WSL 2 distribution using 
 
 The app lists and filters containers and images, reads container logs, starts and stops containers, restarts them, pulls images, and removes containers and image references after confirmation. Run creates a detached container from a local image with `--network none`. The optional shell command is executed inside the container by `/bin/sh`.
 
-The desktop workspace lives under `desktop/`. `engine.rs` defines the operations and data passed between layers, `cli.rs` adapts those operations to `rdocker`, `app.rs` runs jobs off the UI thread, and `view.rs` with `view/` renders the controls. The renderer uses `eframe` with OpenGL. The desktop and engine each have a Cargo lockfile.
+The desktop workspace lives under `desktop/`. `engine.rs` defines the engine interface and resource types. `cli.rs` maps operations to `rdocker`, and `process.rs` owns subprocess timeouts and bounded output capture. The application schedules jobs in `app.rs`. The view modules render widgets and return actions for the application to execute. The renderer uses `eframe` with OpenGL, and inventory tables use `egui_extras`. The desktop and engine each have a Cargo lockfile.
+
+Run the desktop tests and generate its Rustdoc from the repository root. The tests render the pages without opening a desktop window.
+
+```powershell
+cargo test --manifest-path desktop/Cargo.toml --locked
+cargo doc --manifest-path desktop/Cargo.toml --locked --no-deps --document-private-items
+```
 
 ## Compatibility checks
 

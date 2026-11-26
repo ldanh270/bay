@@ -1,8 +1,11 @@
-use super::theme::{DANGER, MUTED, WHITE, card, field, primary_button};
-use super::{Desktop, Page};
-use crate::engine::Action;
-use eframe::egui::{self, Button, RichText};
+//! Pull, run and removal dialogs. They submit typed actions without invoking
+//! the engine directly.
 
+use super::theme::{DANGER, MUTED, WHITE, card, field, primary_button};
+use crate::engine::Action;
+use eframe::egui::{self, Align, Button, Layout, RichText};
+
+/// Draft or confirmation state for a modal resource operation.
 pub(super) enum Dialog {
     Pull(String),
     Run {
@@ -12,92 +15,98 @@ pub(super) enum Dialog {
     },
     Remove {
         name: String,
-        action: Option<Action>,
+        action: Action,
     },
 }
 
-impl Desktop {
-    pub(super) fn open_run(&mut self, image: String) {
-        self.dialog = Some(Dialog::Run {
+/// Outcome after rendering a dialog for the current frame.
+pub(super) enum DialogResult {
+    Open(Dialog),
+    Submitted(Action),
+    Closed,
+}
+
+impl Dialog {
+    /// Opens the run form with a local image reference prefilled when available.
+    pub(super) fn run(image: String) -> Self {
+        Self::Run {
             image,
             name: String::new(),
             command: String::new(),
-        });
+        }
     }
 
-    pub(super) fn show_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.dialog.take() else {
-            return;
-        };
-        let mut action = None;
-        let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique("engine_action")).frame(card());
-        let response = modal.show(ctx, |ui| {
-            ui.set_min_width(390.0);
-            match &mut dialog {
-                Dialog::Pull(image) => {
-                    ui.heading("Pull image");
-                    field(ui, "Image reference", image, "alpine:latest");
-                    ui.horizontal(|ui| {
-                        cancel = ui.button("Cancel").clicked();
-                        if primary_button(ui, usable_reference(image), "Pull").clicked() {
-                            action = Some(Action::Pull(image.trim().into()));
-                        }
-                    });
-                }
-                Dialog::Run {
+    /// Updates the draft and emits an action only after valid form submission.
+    pub(super) fn show(mut self, ctx: &egui::Context) -> DialogResult {
+        let response = egui::Modal::new(egui::Id::unique("engine_action"))
+            .frame(card())
+            .show(ctx, |ui| {
+                ui.set_width(390.0);
+                let (title, submit) = match &self {
+                    Self::Pull(_) => ("Pull image", "Pull"),
+                    Self::Run { .. } => ("Run container", "Run"),
+                    Self::Remove { .. } => ("Remove resource?", "Remove"),
+                };
+                ui.heading(title);
+                let valid = match &mut self {
+                    Self::Pull(image) => {
+                        field(ui, "Image reference", image, "alpine:latest");
+                        usable_reference(image)
+                    }
+                    Self::Run {
+                        image,
+                        name,
+                        command,
+                    } => {
+                        field(ui, "Local image", image, "alpine:latest");
+                        field(ui, "Name (optional)", name, "Generated when blank");
+                        field(
+                            ui,
+                            "Shell command (optional)",
+                            command,
+                            "Uses /bin/sh inside the container",
+                        );
+                        ui.label(
+                            RichText::new("Runs in the background with networking disabled.")
+                                .color(MUTED),
+                        );
+                        usable_reference(image)
+                    }
+                    Self::Remove { name, .. } => {
+                        ui.label(name.as_str());
+                        true
+                    }
+                };
+                ui.separator();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let submit = if matches!(&self, Self::Remove { .. }) {
+                        ui.add(Button::new(RichText::new(submit).color(WHITE)).fill(DANGER))
+                            .clicked()
+                    } else {
+                        primary_button(ui, valid, submit).clicked()
+                    };
+                    (submit, ui.button("Cancel").clicked())
+                })
+                .inner
+            });
+        if response.inner.0 {
+            DialogResult::Submitted(match self {
+                Self::Pull(image) => Action::Pull(image.trim().into()),
+                Self::Run {
                     image,
                     name,
                     command,
-                } => {
-                    ui.heading("Run container");
-                    field(ui, "Local image", image, "alpine:latest");
-                    field(ui, "Name (optional)", name, "Generated when blank");
-                    field(
-                        ui,
-                        "Shell command (optional)",
-                        command,
-                        "Uses /bin/sh inside the container",
-                    );
-                    ui.label(
-                        RichText::new("Starts in the background with networking disabled.")
-                            .color(MUTED),
-                    );
-                    ui.horizontal(|ui| {
-                        cancel = ui.button("Cancel").clicked();
-                        if primary_button(ui, usable_reference(image), "Run").clicked() {
-                            action = Some(Action::Run {
-                                image: image.trim().into(),
-                                name: name.trim().into(),
-                                command: command.clone(),
-                            });
-                        }
-                    });
-                }
-                Dialog::Remove {
-                    name,
-                    action: removal,
-                } => {
-                    ui.heading("Remove resource?");
-                    ui.label(name.as_str());
-                    ui.horizontal(|ui| {
-                        cancel = ui.button("Cancel").clicked();
-                        let remove = Button::new(RichText::new("Remove").color(WHITE)).fill(DANGER);
-                        if ui.add(remove).clicked() {
-                            action = removal.take();
-                        }
-                    });
-                }
-            }
-        });
-        if let Some(action) = action {
-            if matches!(&action, Action::Run { .. }) {
-                self.page = Page::Containers;
-                self.search.clear();
-            }
-            self.dashboard.perform(action);
-        } else if !cancel && !response.should_close() {
-            self.dialog = Some(dialog);
+                } => Action::Run {
+                    image: image.trim().into(),
+                    name: name.trim().into(),
+                    command,
+                },
+                Self::Remove { action, .. } => action,
+            })
+        } else if response.inner.1 || response.should_close() {
+            DialogResult::Closed
+        } else {
+            DialogResult::Open(self)
         }
     }
 }
