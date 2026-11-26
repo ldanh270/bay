@@ -26,6 +26,20 @@ target/debug/rdocker run --rm --network none alpine sh -c 'echo "pid=$$"; exit 7
 
 The first runtime profile requires `--network none` and supports foreground and detached containers with a single UID/GID map. `restart` supports containers created without `--rm`. The non-interactive `exec` API passes with the runtime double. Youki 0.8.0 rootless returns `EPERM` while joining the container's PID namespace on the tested WSL 2 setup. Bridge networking, port publishing, volumes, interactive sessions, Compose deployments and image builds are later milestones.
 
+## Desktop app
+
+Build and launch the Rust desktop app from the repository root.
+
+```powershell
+cargo run --manifest-path desktop/Cargo.toml --locked --release
+```
+
+On Windows, start `rdockerd` as your regular user in a WSL 2 distribution using the Linux setup above. In the app, open **Connection**, enter the WSL distribution and user, and set the Linux path to `rdocker` if it is outside `PATH`. Fill in **Unix socket** when the daemon uses a custom socket. Set **Docker CLI executable** when the Docker CLI in WSL is outside `PATH`. Choose **Apply and connect**. The app saves these settings locally. On Linux, the app uses the local `rdocker` command and Unix socket.
+
+The app lists and filters containers and images, reads container logs, starts and stops containers, restarts them, pulls images, and removes containers and image references after confirmation. Run creates a detached container from a local image with `--network none`. The optional shell command is executed inside the container by `/bin/sh`.
+
+The desktop workspace lives under `desktop/`. `engine.rs` defines the operations and data passed between layers, `cli.rs` adapts those operations to `rdocker`, `app.rs` runs jobs off the UI thread, and `view.rs` with `view/` renders the controls. The renderer uses `eframe` with OpenGL. The desktop and engine each have a Cargo lockfile.
+
 ## Compatibility checks
 
 ```sh
