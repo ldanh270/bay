@@ -13,7 +13,16 @@ mod view;
 
 use eframe::egui;
 use engine::{Connection, EngineClient};
+use std::path::Path;
 use std::sync::Arc;
+
+fn installed_profile(executable: &Path) -> Option<Connection> {
+    let file = executable.with_file_name("rdocker-desktop.connection.json");
+    let bytes = std::fs::read(file).ok()?;
+    let profile: Connection = serde_json::from_slice(&bytes).ok()?;
+    profile.validate().ok()?;
+    Some(profile)
+}
 
 fn main() -> eframe::Result {
     let connection = match std::env::var("RDOCKER_DESKTOP_CONNECTION") {
@@ -25,8 +34,16 @@ fn main() -> eframe::Result {
         ),
         Err(_) => None,
     };
+    let installed = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(installed_profile);
+    #[cfg(windows)]
+    let _managed_session = installed
+        .as_ref()
+        .and_then(|profile| cli::hold_wsl_session(profile).ok());
     if std::env::args().nth(1).as_deref() == Some("--check") {
-        match cli::CliEngine::new(connection.unwrap_or_default()).snapshot() {
+        match cli::CliEngine::new(connection.or(installed).unwrap_or_default()).snapshot() {
             Ok(snapshot) => println!(
                 "Engine {}: {} containers, {} image references",
                 snapshot.version,
@@ -53,8 +70,29 @@ fn main() -> eframe::Result {
             Ok(Box::new(view::Desktop::new(
                 context,
                 connection,
+                installed,
                 |profile| Arc::new(cli::CliEngine::new(profile)),
             )))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_profile_is_read_beside_the_executable() {
+        let directory =
+            std::env::temp_dir().join(format!("rdocker-profile-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("rdocker-desktop.connection.json"), r#"{"distro":"rdocker-engine","client":"/usr/local/bin/rdocker","socket":"/var/run/docker.sock"}"#).unwrap();
+
+        let profile = installed_profile(&directory.join("rdocker-desktop.exe")).unwrap();
+        std::fs::remove_file(directory.join("rdocker-desktop.connection.json")).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+
+        assert_eq!(profile.distro, "rdocker-engine");
+        assert_eq!(profile.socket, "/var/run/docker.sock");
+    }
 }

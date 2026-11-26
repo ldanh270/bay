@@ -16,6 +16,32 @@ const LOG_LIMIT: usize = 128 * 1024;
 /// Engine adapter using `rdocker`, inside WSL on Windows.
 pub struct CliEngine(Connection);
 
+/// Keeps the managed distro awake while the Windows desktop window is open.
+/// Closing the child's stdin on app exit lets the Linux process exit naturally.
+#[cfg(windows)]
+pub fn hold_wsl_session(profile: &Connection) -> std::io::Result<std::process::Child> {
+    use std::process::Stdio;
+    let mut wsl = wsl_command(profile, "/");
+    process::hide_console(&mut wsl);
+    wsl.args(["--exec", "/bin/cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+fn wsl_command(profile: &Connection, directory: &str) -> Command {
+    let mut wsl = Command::new("wsl.exe");
+    if !profile.distro.is_empty() {
+        wsl.args(["--distribution", &profile.distro]);
+    }
+    if !profile.user.is_empty() {
+        wsl.args(["--user", &profile.user]);
+    }
+    wsl.args(["--cd", directory]);
+    wsl
+}
+
 impl CliEngine {
     /// Builds an adapter without launching a command or opening a socket.
     pub fn new(connection: Connection) -> Self {
@@ -25,14 +51,8 @@ impl CliEngine {
     fn command(&self, directory: Option<&str>) -> Command {
         let profile = &self.0;
         if cfg!(windows) {
-            let mut wsl = Command::new("wsl.exe");
-            if !profile.distro.is_empty() {
-                wsl.args(["--distribution", &profile.distro]);
-            }
-            if !profile.user.is_empty() {
-                wsl.args(["--user", &profile.user]);
-            }
-            wsl.args(["--cd", directory.unwrap_or("/"), "--exec", "env"]);
+            let mut wsl = wsl_command(profile, directory.unwrap_or("/"));
+            wsl.args(["--exec", "env"]);
             if !profile.docker_cli.is_empty() {
                 wsl.arg(format!("RDOCKER_DOCKER_CLI={}", profile.docker_cli));
             }

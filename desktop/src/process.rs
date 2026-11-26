@@ -17,11 +17,7 @@ use std::time::{Duration, Instant};
 /// the command itself fails.
 pub(super) fn run(mut command: Command, timeout: Duration, limit: usize) -> Result<Output, String> {
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    hide_console(&mut command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -67,6 +63,14 @@ pub(super) fn run(mut command: Command, timeout: Duration, limit: usize) -> Resu
         });
     }
     Ok(Output { stdout, stderr })
+}
+
+/// Launches a CLI process without opening a Windows console window.
+#[cfg(windows)]
+pub(super) fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// The retained text and whether earlier bytes were discarded.

@@ -59,11 +59,12 @@ pub struct Desktop {
 impl Desktop {
     /// Applies the theme and starts fetching the inventory for the chosen profile.
     ///
-    /// An explicit startup profile takes precedence over persisted settings and
-    /// is scoped to this instance of the app.
+    /// An explicit startup profile is scoped to this instance. Persisted
+    /// settings take precedence over the installer's initial profile.
     pub fn new(
         context: &eframe::CreationContext<'_>,
         profile: Option<Connection>,
+        installed: Option<Connection>,
         connect: fn(Connection) -> Arc<dyn EngineClient>,
     ) -> Self {
         theme::style(&context.egui_ctx);
@@ -71,7 +72,7 @@ impl Desktop {
         let stored = context
             .storage
             .and_then(|storage| eframe::get_value(storage, PROFILE_KEY));
-        let connection = profile.or(stored).unwrap_or_default();
+        let connection = profile.or(stored).or(installed).unwrap_or_default();
         let mut dashboard = Dashboard::new(connect(connection.clone()));
         dashboard.refresh();
         Self {
