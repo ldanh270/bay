@@ -2,6 +2,8 @@
 
 `rdocker` launches the official Docker CLI, including its Compose and Buildx plugins, against the Rust engine `rdockerd` by default. The engine supports image management and a first Linux container profile for `run`, `ps`, `inspect`, `wait`, `logs`, `start`, `stop`, `restart`, `kill`, and `rm`.
 
+Use `rdocker save -o image.tar repository:tag` to export a Linux image for `docker load`. Pass a repository name to export all its local tags. Image loading in `rdocker` is still planned.
+
 ## Development on Linux
 
 Install the Rust toolchain and the Docker CLI. Install the Compose and Buildx plugins for their respective commands. Container execution requires Youki in `PATH` or set via `RDOCKER_YOUKI`, plus a Linux host with user namespaces and the rootless cgroup setup Youki requires. Start `rdockerd` as the intended unprivileged user.
@@ -34,7 +36,7 @@ python tests/compat/smoke.py --context default --level build
 
 The last command uses a Docker Engine with the fixture Alpine digest already present. It creates a temporary Compose project and builds a tagged fixture image. The test cleans up its project and image.
 
-Set `RDOCKER_TEST_IMAGE` to an image pinned by digest to exercise registry pull, local inspection and image recovery after Engine restart in the Unix integration test.
+Set `RDOCKER_TEST_IMAGE` to an image pinned by digest to exercise registry pull, local inspection and image recovery after Engine restart in the Unix integration test. With Python 3, add `RDOCKER_TEST_EXPORT=1` to verify tar metadata, tag selection, and a missing-image error.
 
 `tests/compat/run-unix.sh` checks `run --rm` through Docker CLI, including stdout, stderr, and the process exit code. Set `RDOCKER_TEST_STOP=1` to check stop signals, the timeout saved at container creation, and the CLI timeout override. With Youki, set `RDOCKER_TEST_CONTAINER_RESTART=1` to exercise `restart` and `start` with the same container ID, writable filesystem, and logs. Set `RDOCKER_TEST_RESTART=1` to check detached execution across Engine restart. Add `RDOCKER_TEST_EXEC=1` to exercise non-interactive exec in that test.
 

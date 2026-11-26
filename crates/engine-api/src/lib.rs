@@ -41,6 +41,7 @@ pub fn router(state: EngineState) -> Router {
     #[cfg(target_os = "linux")]
     let engine = engine
         .route("/images/create", axum::routing::post(images::pull))
+        .route("/images/get", get(images::save))
         .merge(containers::routes());
 
     Router::new()

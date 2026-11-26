@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 #[cfg(target_os = "linux")]
+pub mod archive;
+#[cfg(target_os = "linux")]
 pub mod registry;
 #[cfg(target_os = "linux")]
 pub mod rootfs;

@@ -9,6 +9,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[cfg(target_os = "linux")]
+mod export;
+#[cfg(target_os = "linux")]
+pub use export::save;
+
 pub async fn list(State(state): State<EngineState>) -> Response {
     let inventory = match inventory(&state.store) {
         Ok(inventory) => inventory,
@@ -33,6 +38,10 @@ pub async fn list(State(state): State<EngineState>) -> Response {
 }
 
 pub async fn inspect(State(state): State<EngineState>, Path(path): Path<String>) -> Response {
+    #[cfg(target_os = "linux")]
+    if let Some(name) = path.strip_suffix("/get") {
+        return export::save_names(state, vec![name.to_owned()]).await;
+    }
     let Some(name) = path.strip_suffix("/json") else {
         return error(StatusCode::NOT_FOUND, "page not found");
     };
@@ -181,11 +190,9 @@ fn find<'a>(
 ) -> Option<&'a [ImageRecord]> {
     let mut matches = inventory.values().filter(|group| {
         group.iter().any(|image| {
-            let reference = reference_name(&image.reference);
-            let digest = format!("{}@{}", repository(reference), image.manifest_digest);
             id_matches(image, name)
                 || named_reference_matches(image, name)
-                || reference_name(name) == digest
+                || manifest_reference_matches(image, name)
         })
     });
     let found = matches.next()?;
@@ -204,6 +211,15 @@ fn named_reference_matches(image: &ImageRecord, name: &str) -> bool {
     let name = reference_name(name);
     let reference = reference_name(&image.reference);
     name == reference || reference.strip_suffix(":latest") == Some(name)
+}
+
+fn manifest_reference_matches(image: &ImageRecord, name: &str) -> bool {
+    let (name_repository, digest) = match reference_name(name).split_once('@') {
+        Some(parts) => parts,
+        None => return false,
+    };
+    let image_repository = repository(reference_name(&image.reference));
+    name_repository == image_repository && digest == image.manifest_digest
 }
 
 fn inventory(store: &Store) -> Result<BTreeMap<String, Vec<ImageRecord>>, &'static str> {
