@@ -1,0 +1,3 @@
+packaging/windows/*.sh text eol=lf
+packaging/windows/*.service text eol=lf
+packaging/windows/*.conf text eol=lf

@@ -2,6 +2,8 @@
 
 [Trang chính](../README.md) · [Sử dụng](usage.md) · [Vận hành](operations.md)
 
+Để cài desktop trên Windows và tự chuẩn bị engine cho Compose, xem [cài bằng Setup.exe](installation.md). Tài liệu này hướng dẫn build từ source và cấu hình engine trực tiếp.
+
 ## Yêu cầu
 
 Các bước dưới đây cài daemon Rust `rdockerd`. Nếu mục tiêu là chạy project Compose có bridge, volume hoặc Dockerfile build, làm theo [hướng dẫn kết nối Docker Engine Linux](usage.md#docker-engine-linux). Desktop dùng cùng client `rdocker` với cả hai engine.

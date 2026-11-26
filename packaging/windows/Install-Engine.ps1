@@ -1,0 +1,115 @@
+# Sets up the private WSL engine and publishes the desktop's first-run profile.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$InstallDirectory,
+    [Parameter(Mandatory)][string]$EngineDirectory,
+    [Parameter(Mandatory)][ValidatePattern('^rdocker-[a-z0-9-]+$')][string]$Distribution,
+    [switch]$ExistingWslOnly
+)
+
+$ErrorActionPreference = 'Stop'
+$wsl = Join-Path $env:WINDIR 'System32\wsl.exe'
+$registrationKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+$rootfsUrl = 'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'
+$rootfsSha256 = 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'
+$profilePath = Join-Path $InstallDirectory 'rdocker-desktop.connection.json'
+$logPath = Join-Path $InstallDirectory 'setup.log'
+
+function Get-WslDistribution {
+    Get-ChildItem -LiteralPath $registrationKey -ErrorAction SilentlyContinue |
+        Get-ItemProperty |
+        Where-Object { $_.DistributionName -eq $Distribution } |
+        Select-Object -First 1
+}
+
+function Assert-EngineDirectory($registration) {
+    $actual = $registration.BasePath -replace '^\\\\\?\\', ''
+    if ([IO.Path]::GetFullPath($actual).TrimEnd('\') -ne [IO.Path]::GetFullPath($EngineDirectory).TrimEnd('\')) {
+        throw "WSL distribution '$Distribution' already exists at '$actual'. Setup can only manage the distribution in '$EngineDirectory'."
+    }
+}
+
+function Test-WslAvailable {
+    if (!(Test-Path -LiteralPath $wsl)) { return $false }
+    & $wsl --status | Out-Host
+    return $LASTEXITCODE -eq 0
+}
+
+function Invoke-Wsl([string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    & $wsl @Arguments 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "WSL command '$($Arguments[0])' exited with $LASTEXITCODE."
+    }
+}
+
+function Get-ArchiveSha256([string]$Archive) {
+    $stream = [IO.File]::OpenRead($Archive)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+New-Item -ItemType Directory -Force -Path $InstallDirectory | Out-Null
+Start-Transcript -LiteralPath $logPath -Append | Out-Null
+try {
+    if (!(Test-WslAvailable)) {
+        if ($ExistingWslOnly) { throw 'This test installer requires working WSL 2.' }
+
+        Write-Host 'Enabling WSL without installing a default distribution.'
+        $enable = Start-Process -FilePath $wsl -ArgumentList '--install', '--no-distribution' `
+            -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+        if ($enable.ExitCode -eq 3010 -or ($enable.ExitCode -eq 0 -and !(Test-WslAvailable))) {
+            exit 3010
+        }
+        if ($enable.ExitCode -ne 0) { throw "WSL setup exited with $($enable.ExitCode)." }
+    }
+
+    $registration = Get-WslDistribution
+    if (!$registration) {
+        $archive = Join-Path $PSScriptRoot 'ubuntu-base.tar.gz'
+        try {
+            Write-Host 'Downloading Ubuntu Base for the private WSL engine.'
+            Invoke-WebRequest -UseBasicParsing -Uri $rootfsUrl -OutFile $archive -TimeoutSec 180
+            if ((Get-ArchiveSha256 $archive) -ne $rootfsSha256) {
+                throw 'Ubuntu Base checksum did not match.'
+            }
+            New-Item -ItemType Directory -Force -Path $EngineDirectory | Out-Null
+            Invoke-Wsl @('--import', $Distribution, $EngineDirectory, $archive, '--version', '2')
+        } finally {
+            if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
+        }
+        $registration = Get-WslDistribution
+        if (!$registration) { throw "WSL did not register '$Distribution'." }
+    }
+    Assert-EngineDirectory $registration
+
+    & $wsl --distribution $Distribution --user root --cd / --exec test -f /var/lib/rdocker/engine-configured
+    $configured = $LASTEXITCODE -eq 0
+    if (!$configured) {
+        Write-Host 'Installing Docker Engine, Compose and Buildx inside WSL.'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://download.docker.com/linux/ubuntu/gpg' `
+            -OutFile (Join-Path $PSScriptRoot 'docker.asc') -TimeoutSec 60
+    }
+    Invoke-Wsl @('--distribution', $Distribution, '--user', 'root', '--cd', $PSScriptRoot, `
+        '--exec', '/bin/sh', './configure-engine.sh')
+    & $wsl --distribution $Distribution --user root --cd / --exec test -d /run/systemd/system
+    if ($LASTEXITCODE -ne 0) { Invoke-Wsl @('--terminate', $Distribution) }
+
+    Invoke-Wsl @('--distribution', $Distribution, '--user', 'root', '--cd', $PSScriptRoot, `
+        '--exec', '/bin/sh', './start-engine.sh')
+    $profile = @{ distro = $Distribution; user = 'rdocker'; client = '/usr/local/bin/rdocker'; socket = '/run/rdocker-engine/docker.sock' }
+    [IO.File]::WriteAllText($profilePath, ($profile | ConvertTo-Json))
+} catch {
+    Write-Host $_.Exception.Message
+    exit 1
+} finally {
+    Stop-Transcript | Out-Null
+}

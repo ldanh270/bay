@@ -8,6 +8,7 @@ Daemon Rust `rdockerd` dùng Youki và hỗ trợ profile rootless với `--netw
 
 ## Bắt đầu
 
+- [Cài Windows bằng Setup.exe](docs/installation.md)
 - [Cài đặt và chạy Linux hoặc WSL 2](docs/getting-started.md)
 - [Sử dụng CLI và desktop](docs/usage.md)
 - [Chạy project Docker Compose](docs/usage.md#docker-compose)

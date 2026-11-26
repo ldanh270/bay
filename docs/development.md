@@ -15,6 +15,8 @@ cargo doc --manifest-path desktop/Cargo.toml --locked --no-deps --document-priva
 
 Desktop tests có bài render egui headless, không cần mở cửa sổ. Rustdoc tạo trong `desktop/target/doc/rdocker_desktop/`.
 
+Quy trình tạo và cài file Windows `Setup.exe` nằm trong [tài liệu cài đặt](installation.md#tạo-file-setup-từ-source).
+
 ## Tích hợp Linux
 
 Các script tạo state và socket tạm, khởi chạy daemon rồi dọn fixture. Cần Docker CLI Linux trong `PATH` hoặc `RDOCKER_DOCKER_CLI`. Từ root repo sau khi build:

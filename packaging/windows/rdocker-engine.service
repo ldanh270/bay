@@ -1,0 +1,16 @@
+[Unit]
+Description=rdocker managed rootless Docker Engine
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=XDG_RUNTIME_DIR=/run/rdocker-engine
+ExecStart=/usr/bin/dockerd-rootless.sh --exec-opt native.cgroupdriver=cgroupfs
+Restart=on-failure
+RestartSec=2s
+TimeoutStartSec=45s
+Delegate=yes
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
