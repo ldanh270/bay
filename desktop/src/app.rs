@@ -1,15 +1,30 @@
+//! Background engine jobs and the cache displayed by the desktop views.
+
 use crate::engine::{Action, EngineClient, Snapshot};
 use std::sync::{Arc, mpsc};
 
+/// Schedules engine calls off the UI thread and publishes their results on poll.
+///
+/// The dashboard accepts one pending job at a time so mutations and subsequent
+/// inventory reads stay ordered. Reconnecting drops results from the old target.
 pub struct Dashboard {
     client: Arc<dyn EngineClient>,
+    /// Latest successful inventory, kept on screen if refresh fails.
     pub snapshot: Option<Snapshot>,
+    /// Whether the latest inventory read succeeded.
     pub online: bool,
+    /// Latest operation or connection error.
     pub error: Option<String>,
+    /// Confirmation from the latest successful mutation.
     pub notice: Option<&'static str>,
+    /// Most recently fetched container ID and its output.
     pub logs: Option<(String, String)>,
-    pub busy: Option<&'static str>,
-    result: Option<mpsc::Receiver<Result<Update, String>>>,
+    pending: Option<PendingJob>,
+}
+
+struct PendingJob {
+    description: &'static str,
+    result: mpsc::Receiver<Result<Update, String>>,
 }
 
 enum Update {
@@ -24,6 +39,7 @@ enum Update {
 }
 
 impl Dashboard {
+    /// Starts with an empty view and the supplied engine client.
     pub fn new(client: Arc<dyn EngineClient>) -> Self {
         Self {
             client,
@@ -32,16 +48,22 @@ impl Dashboard {
             error: None,
             notice: None,
             logs: None,
-            busy: None,
-            result: None,
+            pending: None,
         }
     }
 
+    /// Resets resource and log state before fetching from a new connection.
     pub fn connect(&mut self, client: Arc<dyn EngineClient>) {
         *self = Self::new(client);
         self.refresh();
     }
 
+    /// Returns the user-visible description of the current job, if any.
+    pub fn busy(&self) -> Option<&'static str> {
+        self.pending.as_ref().map(|job| job.description)
+    }
+
+    /// Schedules an inventory read when no other job is pending.
     pub fn refresh(&mut self) {
         self.begin("Refreshing engine", |client| {
             Ok(Update::Inventory {
@@ -51,16 +73,19 @@ impl Dashboard {
         });
     }
 
+    /// Schedules a mutation followed by an inventory read on success.
     pub fn perform(&mut self, action: Action) {
-        self.begin(action.description(), move |client| {
+        let (description, notice) = feedback(&action);
+        self.begin(description, move |client| {
             client.perform(&action)?;
             Ok(Update::Inventory {
                 snapshot: client.snapshot(),
-                notice: Some(action.success()),
+                notice: Some(notice),
             })
         });
     }
 
+    /// Schedules an output read whose result is keyed by the container ID.
     pub fn read_logs(&mut self, id: String) {
         self.begin("Reading container logs", move |client| {
             let text = client.logs(&id)?;
@@ -73,7 +98,7 @@ impl Dashboard {
         description: &'static str,
         op: impl FnOnce(&dyn EngineClient) -> Result<Update, String> + Send + 'static,
     ) {
-        if self.result.is_some() {
+        if self.pending.is_some() {
             return;
         }
         let (sender, result) = mpsc::channel();
@@ -81,25 +106,27 @@ impl Dashboard {
         std::thread::spawn(move || {
             let _ = sender.send(op(client.as_ref()));
         });
-        self.result = Some(result);
-        self.busy = Some(description);
+        self.pending = Some(PendingJob {
+            description,
+            result,
+        });
         self.error = None;
         self.notice = None;
     }
 
+    /// Applies a completed result without waiting for the worker.
     pub fn poll(&mut self) {
-        let Some(receiver) = self.result.as_ref() else {
+        let Some(job) = self.pending.as_ref() else {
             return;
         };
-        let update = match receiver.try_recv() {
+        let update = match job.result.try_recv() {
             Ok(update) => update,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 Err("The engine task ended unexpectedly.".into())
             }
         };
-        self.result = None;
-        self.busy = None;
+        self.pending = None;
         match update {
             Ok(Update::Inventory { snapshot, notice }) => {
                 self.notice = notice;
@@ -117,6 +144,18 @@ impl Dashboard {
             Ok(Update::Logs { id, text }) => self.logs = Some((id, text)),
             Err(error) => self.error = Some(error),
         }
+    }
+}
+
+fn feedback(action: &Action) -> (&'static str, &'static str) {
+    match action {
+        Action::Start(_) => ("Starting container", "Container started."),
+        Action::Stop(_) => ("Stopping container", "Container stopped."),
+        Action::Restart(_) => ("Restarting container", "Container restarted."),
+        Action::RemoveContainer(_) => ("Removing container", "Container removed."),
+        Action::Pull(_) => ("Pulling image", "Image pulled."),
+        Action::RemoveImage(_) => ("Removing image", "Image removed."),
+        Action::Run { .. } => ("Running container", "Container created."),
     }
 }
 
@@ -161,7 +200,7 @@ mod tests {
 
     fn complete(dashboard: &mut Dashboard) {
         let deadline = Instant::now() + Duration::from_secs(3);
-        while dashboard.busy.is_some() {
+        while dashboard.busy().is_some() {
             assert!(Instant::now() < deadline, "background job did not complete");
             dashboard.poll();
             std::thread::sleep(Duration::from_millis(5));

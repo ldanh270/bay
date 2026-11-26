@@ -1,25 +1,29 @@
-use crate::engine::{Action, Connection, EngineClient, Snapshot};
+//! Docker CLI command mapping and inventory decoding.
+
+use crate::engine::{Action, Connection, Container, EngineClient, Image, Snapshot};
+use crate::process::{self, Output};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::io::{self, Read};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(35);
 const PULL_TIMEOUT: Duration = Duration::from_secs(600);
 const LIST_LIMIT: usize = 8 * 1024 * 1024;
 const LOG_LIMIT: usize = 128 * 1024;
 
+/// Engine adapter using `rdocker`, inside WSL on Windows.
 pub struct CliEngine(Connection);
 
 impl CliEngine {
+    /// Builds an adapter without launching a command or opening a socket.
     pub fn new(connection: Connection) -> Self {
         Self(connection)
     }
 
     fn command(&self) -> Command {
         let profile = &self.0;
-        let mut command = if cfg!(windows) {
+        if cfg!(windows) {
             let mut wsl = Command::new("wsl.exe");
             if !profile.distro.is_empty() {
                 wsl.args(["--distribution", &profile.distro]);
@@ -45,62 +49,14 @@ impl CliEngine {
                 local.env("RDOCKER_HOST", format!("unix://{}", profile.socket));
             }
             local
-        };
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command
     }
 
     fn run(&self, arguments: &[&str], timeout: Duration, limit: usize) -> Result<Output, String> {
         self.0.validate()?;
-        let mut child = self
-            .command()
-            .args(arguments)
-            .spawn()
-            .map_err(|error| format!("Could not launch rdocker: {error}"))?;
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let out = thread::spawn(move || read_tail(stdout, limit));
-        let err = thread::spawn(move || read_tail(stderr, limit));
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-                break status;
-            }
-            if start.elapsed() >= timeout {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "rdocker did not respond within {} seconds.",
-                    timeout.as_secs()
-                ));
-            }
-            thread::sleep(Duration::from_millis(35));
-        };
-        let stdout = join_reader(out)?;
-        let stderr = join_reader(err)?;
-        if !status.success() {
-            let detail = if stderr.text.trim().is_empty() {
-                &stdout.text
-            } else {
-                &stderr.text
-            };
-            let detail: String = detail.trim().chars().take(1200).collect();
-            return Err(if detail.is_empty() {
-                format!("rdocker exited with {status}.")
-            } else {
-                detail
-            });
-        }
-        Ok(Output { stdout, stderr })
+        let mut command = self.command();
+        command.args(arguments);
+        process::run(command, timeout, limit)
     }
 
     fn list<T: DeserializeOwned>(&self, args: &[&str]) -> Result<Vec<T>, String> {
@@ -120,6 +76,47 @@ impl CliEngine {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ContainerRow {
+    #[serde(rename = "ID")]
+    id: String,
+    names: String,
+    image: String,
+    state: String,
+}
+
+impl From<ContainerRow> for Container {
+    fn from(row: ContainerRow) -> Self {
+        Self {
+            id: row.id,
+            names: row.names,
+            image: row.image,
+            state: row.state,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ImageRow {
+    repository: String,
+    tag: String,
+    digest: String,
+    size: String,
+}
+
+impl From<ImageRow> for Image {
+    fn from(row: ImageRow) -> Self {
+        Self {
+            repository: row.repository,
+            tag: row.tag,
+            digest: row.digest,
+            size: row.size,
+        }
+    }
+}
+
 impl EngineClient for CliEngine {
     fn snapshot(&self) -> Result<Snapshot, String> {
         let version = self.run(
@@ -127,7 +124,7 @@ impl EngineClient for CliEngine {
             DEFAULT_TIMEOUT,
             LOG_LIMIT,
         )?;
-        let containers = self.list(&[
+        let containers = self.list::<ContainerRow>(&[
             "container",
             "ls",
             "--all",
@@ -135,7 +132,7 @@ impl EngineClient for CliEngine {
             "--format",
             "{{json .}}",
         ])?;
-        let images = self.list(&[
+        let images = self.list::<ImageRow>(&[
             "image",
             "ls",
             "--digests",
@@ -145,8 +142,8 @@ impl EngineClient for CliEngine {
         ])?;
         Ok(Snapshot {
             version: version.stdout.text.trim().into(),
-            containers,
-            images,
+            containers: containers.into_iter().map(Container::from).collect(),
+            images: images.into_iter().map(Image::from).collect(),
         })
     }
 
@@ -201,73 +198,19 @@ impl EngineClient for CliEngine {
     }
 }
 
-struct Captured {
-    text: String,
-    truncated: bool,
-}
-
-struct Output {
-    stdout: Captured,
-    stderr: Captured,
-}
-
-fn join_reader(reader: thread::JoinHandle<io::Result<Captured>>) -> Result<Captured, String> {
-    reader
-        .join()
-        .map_err(|_| "Could not read rdocker output.".to_owned())?
-        .map_err(|error| error.to_string())
-}
-
-fn read_tail(mut source: impl Read, limit: usize) -> io::Result<Captured> {
-    let mut buffer = [0; 8192];
-    let mut tail = std::collections::VecDeque::new();
-    let mut truncated = false;
-    loop {
-        let size = source.read(&mut buffer)?;
-        if size == 0 {
-            break;
-        }
-        tail.extend(buffer[..size].iter().copied());
-        let excess = tail.len().saturating_sub(limit);
-        if excess != 0 {
-            truncated = true;
-            tail.drain(..excess);
-        }
-    }
-    let bytes = tail.make_contiguous();
-    let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.get(1) == Some(&0) {
-        let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
-        let chars: Vec<_> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .copied()
-            .map(u16::from_le_bytes)
-            .collect();
-        String::from_utf16_lossy(&chars)
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
-    };
-    Ok(Captured { text, truncated })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn log_capture_keeps_only_the_tail() {
-        let capture = read_tail("123456789".as_bytes(), 4).unwrap();
-        assert!(capture.truncated);
-        assert_eq!(capture.text, "6789");
-    }
-
-    #[test]
     fn image_reference_preserves_a_digest_without_a_tag() {
-        let image: crate::engine::Image = serde_json::from_str(
+        let row: ImageRow = serde_json::from_str(
             r#"{"Repository":"alpine","Tag":"<none>","Digest":"sha256:test","Size":"8MB"}"#,
         )
         .unwrap();
-        assert_eq!(image.reference().as_deref(), Some("alpine@sha256:test"));
+        assert_eq!(
+            Image::from(row).reference().as_deref(),
+            Some("alpine@sha256:test")
+        );
     }
 }

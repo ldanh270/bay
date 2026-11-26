@@ -1,8 +1,13 @@
+//! Native desktop frontend for an existing rdocker engine.
+//!
+//! The entry point chooses the engine adapter and starts the application. The
+//! headless `--check` path uses the same adapter as the desktop window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod cli;
 mod engine;
+mod process;
 mod view;
 
 use eframe::egui;

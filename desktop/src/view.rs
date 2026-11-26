@@ -1,3 +1,5 @@
+//! Desktop shell, navigation and dispatch of interactions to the application.
+
 use crate::app::Dashboard;
 use crate::engine::{Connection, EngineClient};
 use eframe::egui::{self, Button, Color32, Frame, RichText, Stroke, Ui, vec2};
@@ -30,6 +32,7 @@ impl Page {
     }
 }
 
+/// Native window state for resource pages and connection settings.
 pub struct Desktop {
     dashboard: Dashboard,
     connect: fn(Connection) -> Arc<dyn EngineClient>,
@@ -43,6 +46,7 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// Applies the theme and starts an asynchronous read of the chosen profile.
     pub fn new(
         context: &eframe::CreationContext<'_>,
         profile: Option<Connection>,
@@ -124,7 +128,7 @@ impl Desktop {
                 .filter(|_| self.dashboard.online)
             {
                 status(ui, &format!("Engine {}", snapshot.version), MINT);
-            } else if self.dashboard.busy.is_some() {
+            } else if self.dashboard.busy().is_some() {
                 status(ui, "Connecting", SIDE_TEXT);
             } else {
                 status(ui, "Engine offline", SIDE_TEXT);
@@ -133,7 +137,7 @@ impl Desktop {
     }
 
     fn page(&mut self, ui: &mut Ui) {
-        let busy = self.dashboard.busy.is_some();
+        let busy = self.dashboard.busy().is_some();
         let ready = self.dashboard.online && !busy;
         egui::ScrollArea::vertical().id_salt("page").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -158,7 +162,7 @@ impl Desktop {
                 });
             });
             ui.add_space(10.0);
-            if let Some(operation) = self.dashboard.busy {
+            if let Some(operation) = self.dashboard.busy() {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(operation);
@@ -266,7 +270,7 @@ impl Desktop {
             .show(ui, |ui| self.page(ui));
         let ctx = ui.ctx();
         self.show_dialog(ctx);
-        if self.dashboard.busy.is_some() {
+        if self.dashboard.busy().is_some() {
             ctx.request_repaint_after(Duration::from_millis(75));
         }
     }
