@@ -8,6 +8,7 @@ flowchart LR
     Adapter --> CLI[rdocker]
     CLI --> DockerCLI[Docker CLI chính thức]
     DockerCLI -->|Unix socket, Engine API 1.40| API[rdockerd API]
+    DockerCLI -->|Unix socket được cấu hình| Moby[Docker Engine Linux]
     API --> State[SQLite state]
     API --> Images[Image store]
     Images --> Registry[OCI registry]
@@ -16,7 +17,7 @@ flowchart LR
     Youki --> Container[Linux container]
 ```
 
-Trên Windows, desktop gọi `wsl.exe` với distro và user đã cấu hình, sau đó chạy `rdocker` trong Linux. Desktop không dùng Docker Desktop engine để quản lý tài nguyên rdocker. Chỉ đổi target client không chuyển image hay container giữa hai engine.
+Trên Windows, desktop gọi `wsl.exe` với distro và user đã cấu hình, sau đó chạy `rdocker` trong Linux. `rdocker` đặt `DOCKER_HOST` cho Docker CLI. Có thể kết nối daemon Rust hoặc Docker Engine Linux bằng đường dẫn socket của daemon đó. Mỗi engine sở hữu image, container, volume và mạng của mình.
 
 ## Các thành phần
 
@@ -31,6 +32,7 @@ Trên Windows, desktop gọi `wsl.exe` với distro và user đã cấu hình, s
 | `desktop/src/engine.rs` | Interface engine và kiểu dữ liệu cho desktop |
 | `desktop/src/cli.rs`, `process.rs` | Map thao tác thành CLI, chạy subprocess và giới hạn output |
 | `desktop/src/app.rs`, `view/` | Điều phối tác vụ nền và giao diện |
+| `desktop/src/compose.rs`, `view/compose.rs` | Xác thực file và tên project, định nghĩa thao tác Compose, hiển thị kết quả và xác nhận `down` |
 
 ## Luồng container
 
@@ -43,3 +45,5 @@ Data root chứa `engine.sqlite3`, blob store và thư mục container/OCI. SQLi
 ## Ranh giới desktop
 
 `EngineClient` là hợp đồng blocking. `Dashboard` chạy một tác vụ nền tại một thời điểm và đưa kết quả về UI. Các view phát action có kiểu dữ liệu rõ ràng. `process.rs` giới hạn dữ liệu capture và thời gian chờ. Giao diện dùng `eframe`/OpenGL và bảng `egui_extras`. Tài liệu API nội bộ có thể tạo bằng lệnh trong [phát triển](development.md).
+
+Adapter Compose dùng cùng connection với inventory. Adapter truyền file, project và subcommand thành từng đối số và chạy trong thư mục của file. Docker Compose xử lý YAML, `.env`, dependency và điều phối vòng đời. Docker Engine cung cấp bridge, DNS nội bộ, volume, healthcheck và event stream. Buildx chạy build trên builder đã cấu hình. Sau thao tác thay đổi tài nguyên, dashboard đọc lại inventory cả khi Compose báo lỗi vì project có thể đã thay đổi một phần.

@@ -1,5 +1,6 @@
 //! Engine operations and resource data shared by the application and adapters.
 
+use crate::compose::{ComposeOperation, ComposeProject};
 use serde::{Deserialize, Serialize};
 
 /// User-selectable location of the local engine and its command-line client.
@@ -101,7 +102,7 @@ impl Image {
 
 /// A successful inventory read for one engine connection.
 pub struct Snapshot {
-    /// Version of `rdockerd` reported by the CLI.
+    /// Engine version reported by the CLI.
     pub version: String,
     /// Running and stopped containers in engine order.
     pub containers: Vec<Container>,
@@ -145,4 +146,10 @@ pub trait EngineClient: Send + Sync {
     fn perform(&self, action: &Action) -> Result<(), String>;
     /// Reads recent container output for the supplied full container ID.
     fn logs(&self, id: &str) -> Result<String, String>;
+    /// Runs one Compose operation using the same connection as the inventory.
+    fn compose(
+        &self,
+        project: &ComposeProject,
+        operation: ComposeOperation,
+    ) -> Result<String, String>;
 }

@@ -33,6 +33,24 @@ Các cờ bổ sung của `run-unix.sh` gồm `RDOCKER_TEST_EXEC=1` để thử 
 
 `compose-unix.sh` cần plugin Docker Compose và Youki thật. Bài test chạy hai project trên một daemon tạm, kiểm tra chọn đúng service, chạy lại `up` giữ nguyên ID, recreate khôi phục tên chuẩn và `down` giữ nguyên project còn lại.
 
-`tests/compat/smoke.py` kiểm tra baseline Docker Engine, gồm fixture Compose/build. Ví dụ `python tests/compat/smoke.py --context default --level build` tạo project Compose và image fixture trên engine được chọn rồi dọn tài nguyên của bài test. Kết quả baseline này không khẳng định Compose/build đã hoạt động trên rdocker.
+### Kiểm thử Compose với Docker Engine Linux
+
+Chạy trong Linux hoặc distro WSL kiểm thử với Docker Engine, Compose và Buildx. Dùng một daemon hoặc socket dành cho kiểm thử. Thay `RDOCKER_HOST` bằng socket cần kiểm tra và chạy từ root repo:
+
+```sh
+export RDOCKER_HOST=unix:///path/to/test/docker.sock
+target/debug/rdocker pull "$RDOCKER_TEST_IMAGE"
+python3 tests/compat/smoke.py --client target/debug/rdocker --level build
+```
+
+Bài test kiểm tra merge và nội suy cấu hình, DNS và HTTP giữa hai service trên bridge, healthcheck, `exec`, `logs --follow`, dữ liệu volume qua `down` và `up`, xóa volume thuộc project và chạy image từ Dockerfile nhiều stage. Script dùng tên project riêng và dọn tài nguyên đã tạo.
+
+Desktop có test adapter thực tế dùng chung fixture `tests/compat/compose/build.yaml`. Đặt `RDOCKER_DESKTOP_CONNECTION` thành JSON của profile test và `RDOCKER_TEST_COMPOSE_FILE` thành đường dẫn Linux tuyệt đối tới fixture. Trên Windows, profile phải chọn distro test có plugin và socket đã cấu hình. Chạy từ root repo:
+
+```sh
+cargo test --manifest-path desktop/Cargo.toml --locked compose_through_desktop_adapter -- --ignored
+```
+
+Test dùng cùng adapter với cửa sổ desktop để build và khởi chạy project, đọc trạng thái và log, restart, stop và down. Engine test có thể giữ lại image build cho đến khi được dọn.
 
 Benchmark trong `tests/bench/run.py` nhận client, image, số warmup và samples. Xem `python tests/bench/run.py --help` để chọn tham số. So sánh phải dùng cùng host, image digest và điều kiện runtime.

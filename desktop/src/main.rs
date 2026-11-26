@@ -6,6 +6,7 @@
 
 mod app;
 mod cli;
+mod compose;
 mod engine;
 mod process;
 mod view;
@@ -27,7 +28,7 @@ fn main() -> eframe::Result {
     if std::env::args().nth(1).as_deref() == Some("--check") {
         match cli::CliEngine::new(connection.unwrap_or_default()).snapshot() {
             Ok(snapshot) => println!(
-                "rdockerd {}: {} containers, {} image references",
+                "Engine {}: {} containers, {} image references",
                 snapshot.version,
                 snapshot.containers.len(),
                 snapshot.images.len()

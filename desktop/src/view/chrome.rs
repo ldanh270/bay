@@ -45,7 +45,12 @@ pub(super) fn navigation(
             ui.visuals_mut().widgets.hovered.bg_fill = NAV_HOVER;
             ui.visuals_mut().widgets.active.bg_fill = NAV_HOVER;
             let mut clicked = None;
-            for page in [Page::Containers, Page::Images, Page::Connection] {
+            for page in [
+                Page::Containers,
+                Page::Images,
+                Page::Compose,
+                Page::Connection,
+            ] {
                 let active = current == page;
                 if page == Page::Connection {
                     ui.add_space(14.0);
@@ -91,11 +96,12 @@ pub(super) fn heading(ui: &mut Ui, page: Page, ready: bool, busy: bool) -> Optio
         ui.label(RichText::new(page.title()).size(32.0).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let primary = match page {
-                Page::Containers => "Run container",
-                Page::Images => "Pull image",
+                Page::Containers => Some("Run container"),
+                Page::Images => Some("Pull image"),
+                Page::Compose => None,
                 Page::Connection => return None,
             };
-            let new = primary_button(ui, ready, primary).clicked();
+            let new = primary.is_some_and(|label| primary_button(ui, ready, label).clicked());
             let refresh = ui
                 .add_enabled(!busy, Button::new("Refresh"))
                 .on_hover_text("Refresh resources (F5)")

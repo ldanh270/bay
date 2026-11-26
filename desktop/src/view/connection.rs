@@ -9,7 +9,9 @@ pub(super) fn form(ui: &mut Ui, draft: &mut Connection, busy: bool) -> bool {
     card()
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Connect to a running rdockerd engine.").color(MUTED));
+            ui.label(
+                RichText::new("Connect to rdockerd or a Docker Engine Unix socket.").color(MUTED),
+            );
             ui.separator();
             if cfg!(windows) {
                 field(

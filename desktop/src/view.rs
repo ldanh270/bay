@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod chrome;
+mod compose;
 mod connection;
 mod containers;
 mod dialogs;
@@ -25,6 +26,7 @@ const PROFILE_KEY: &str = "connection";
 enum Page {
     Containers,
     Images,
+    Compose,
     Connection,
 }
 
@@ -33,6 +35,7 @@ impl Page {
         match self {
             Self::Containers => "Containers",
             Self::Images => "Images",
+            Self::Compose => "Compose",
             Self::Connection => "Connection",
         }
     }
@@ -50,6 +53,7 @@ pub struct Desktop {
     search: String,
     selected: Option<String>,
     dialog: Option<Dialog>,
+    compose: compose::ComposeForm,
 }
 
 impl Desktop {
@@ -81,6 +85,7 @@ impl Desktop {
             search: String::new(),
             selected: None,
             dialog: None,
+            compose: compose::ComposeForm::default(),
         }
     }
 
@@ -140,6 +145,18 @@ impl Desktop {
             }
             return;
         }
+        if self.page == Page::Compose {
+            if let Some((project, operation)) =
+                self.compose
+                    .show(ui, ready, self.dashboard.compose_output.as_ref())
+            {
+                self.dashboard.compose(project, operation);
+            }
+            if !self.dashboard.online && !busy {
+                self.connect_prompt(ui);
+            }
+            return;
+        }
         let Some(snapshot) = &self.dashboard.snapshot else {
             if !busy {
                 self.connect_prompt(ui);
@@ -175,8 +192,8 @@ impl Desktop {
 
     fn connect_prompt(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
-            ui.label(RichText::new("Connect to rdockerd").size(20.0).strong());
-            ui.label("Choose the engine connection and make sure rdockerd is running.");
+            ui.label(RichText::new("Connect to an engine").size(20.0).strong());
+            ui.label("Check the connection settings and make sure the selected engine is running.");
             if ui.button("Open connection settings").clicked() {
                 self.navigate(Page::Connection);
             }
@@ -258,6 +275,7 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compose::{ComposeOperation, ComposeProject};
     use crate::engine::{Action, Container, Image, Snapshot};
 
     struct TestEngine;
@@ -271,6 +289,9 @@ mod tests {
         }
         fn logs(&self, _: &str) -> Result<String, String> {
             unreachable!("drawing the screen must not read a process")
+        }
+        fn compose(&self, _: &ComposeProject, _: ComposeOperation) -> Result<String, String> {
+            unreachable!("drawing the screen must not run Compose")
         }
     }
 
@@ -309,6 +330,7 @@ mod tests {
             search: search.into(),
             selected: None,
             dialog: None,
+            compose: compose::ComposeForm::default(),
         };
         let context = egui::Context::default();
         theme::style(&context);
@@ -368,6 +390,25 @@ mod tests {
                         "missing {label} at width {width} in {labels:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn compose_page_exposes_project_inputs_and_lifecycle_actions() {
+        for width in [800.0, 1150.0] {
+            let labels = visible_labels(Page::Compose, width, "");
+            for label in [
+                "Compose file",
+                "Project name (optional)",
+                "Build & start",
+                "View logs",
+                "Down",
+            ] {
+                assert!(
+                    labels.iter().any(|value| value == label),
+                    "missing {label} in {labels:?}"
+                );
             }
         }
     }

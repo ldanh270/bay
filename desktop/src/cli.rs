@@ -1,5 +1,6 @@
 //! Docker CLI command mapping and inventory decoding.
 
+use crate::compose::{ComposeOperation, ComposeProject};
 use crate::engine::{Action, Connection, Container, EngineClient, Image, Snapshot};
 use crate::process::{self, Output};
 use serde::Deserialize;
@@ -21,7 +22,7 @@ impl CliEngine {
         Self(connection)
     }
 
-    fn command(&self) -> Command {
+    fn command(&self, directory: Option<&str>) -> Command {
         let profile = &self.0;
         if cfg!(windows) {
             let mut wsl = Command::new("wsl.exe");
@@ -31,7 +32,7 @@ impl CliEngine {
             if !profile.user.is_empty() {
                 wsl.args(["--user", &profile.user]);
             }
-            wsl.args(["--cd", "/", "--exec", "env"]);
+            wsl.args(["--cd", directory.unwrap_or("/"), "--exec", "env"]);
             if !profile.docker_cli.is_empty() {
                 wsl.arg(format!("RDOCKER_DOCKER_CLI={}", profile.docker_cli));
             }
@@ -42,6 +43,9 @@ impl CliEngine {
             wsl
         } else {
             let mut local = Command::new(&profile.client);
+            if let Some(directory) = directory {
+                local.current_dir(directory);
+            }
             if !profile.docker_cli.is_empty() {
                 local.env("RDOCKER_DOCKER_CLI", &profile.docker_cli);
             }
@@ -54,7 +58,7 @@ impl CliEngine {
 
     fn run(&self, arguments: &[&str], timeout: Duration, limit: usize) -> Result<Output, String> {
         self.0.validate()?;
-        let mut command = self.command();
+        let mut command = self.command(None);
         command.args(arguments);
         process::run(command, timeout, limit)
     }
@@ -183,19 +187,60 @@ impl EngineClient for CliEngine {
 
     fn logs(&self, id: &str) -> Result<String, String> {
         let logs = self.run(&["container", "logs", "--", id], DEFAULT_TIMEOUT, LOG_LIMIT)?;
-        let mut text = String::new();
-        if logs.stdout.truncated || logs.stderr.truncated {
-            text.push_str("[Showing the most recent output]\n");
-        }
-        text.push_str(&logs.stdout.text);
-        if !logs.stderr.text.is_empty() {
-            if !logs.stdout.text.is_empty() {
-                text.push_str("\n[stderr]\n");
-            }
-            text.push_str(&logs.stderr.text);
-        }
-        Ok(text)
+        Ok(display_output(logs))
     }
+
+    fn compose(
+        &self,
+        project: &ComposeProject,
+        operation: ComposeOperation,
+    ) -> Result<String, String> {
+        self.0.validate()?;
+        let mut command = self.command(Some(project.directory()));
+        command.args(["compose", "--ansi", "never", "--file", project.file()]);
+        if !project.name().is_empty() {
+            command.args(["--project-name", project.name()]);
+        }
+        let (arguments, timeout): (&[&str], _) = match operation {
+            ComposeOperation::Up => (
+                &["up", "--detach", "--wait", "--wait-timeout", "90"],
+                PULL_TIMEOUT,
+            ),
+            ComposeOperation::BuildUp => (
+                &[
+                    "up",
+                    "--build",
+                    "--detach",
+                    "--wait",
+                    "--wait-timeout",
+                    "90",
+                ],
+                PULL_TIMEOUT,
+            ),
+            ComposeOperation::Stop => (&["stop"], PULL_TIMEOUT),
+            ComposeOperation::Restart => (&["restart"], PULL_TIMEOUT),
+            ComposeOperation::Down => (&["down"], PULL_TIMEOUT),
+            ComposeOperation::Status => (&["ps", "--all"], DEFAULT_TIMEOUT),
+            ComposeOperation::Logs => (&["logs", "--no-color"], DEFAULT_TIMEOUT),
+        };
+        command.args(arguments);
+        process::run(command, timeout, LOG_LIMIT).map(display_output)
+    }
+}
+
+fn display_output(output: Output) -> String {
+    let mut text = String::new();
+    if output.stdout.truncated || output.stderr.truncated {
+        text.push_str("[Showing the most recent output]\n");
+    }
+    text.push_str(&output.stdout.text);
+    if !output.stderr.text.is_empty() {
+        if !output.stdout.text.is_empty() {
+            text.push_str("\n[stderr]\n");
+        }
+        text.push_str(&output.stderr.text);
+    }
+    text
 }
 
 #[cfg(test)]
@@ -211,6 +256,47 @@ mod tests {
         assert_eq!(
             Image::from(row).reference().as_deref(),
             Some("alpine@sha256:test")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a disposable Compose project and Docker Engine socket"]
+    fn compose_through_desktop_adapter() {
+        let connection =
+            serde_json::from_str(&std::env::var("RDOCKER_DESKTOP_CONNECTION").unwrap()).unwrap();
+        let file = std::env::var("RDOCKER_TEST_COMPOSE_FILE").unwrap();
+        let name = format!("rdocker-desktop-test-{}", std::process::id());
+        let project = ComposeProject::new(&file, &name).unwrap();
+        let engine = CliEngine::new(connection);
+        let result = (|| -> Result<(), String> {
+            use ComposeOperation as Op;
+            engine.compose(&project, Op::BuildUp)?;
+            let status = engine.compose(&project, Op::Status)?;
+            let logs = engine.compose(&project, Op::Logs)?;
+            let running = engine.snapshot()?.containers.into_iter().any(|container| {
+                container.names.starts_with(&format!("{name}-")) && container.is_running()
+            });
+            if !running
+                || !status.contains(&name)
+                || !logs.contains("rdocker-fixture")
+                || !logs.contains("rdocker-built")
+            {
+                return Err(format!("Unexpected project output: {status}\n{logs}"));
+            }
+            engine.compose(&project, Op::Restart)?;
+            engine.compose(&project, Op::Stop)?;
+            Ok(())
+        })();
+        let cleanup = engine.compose(&project, ComposeOperation::Down);
+        result.unwrap();
+        cleanup.unwrap();
+        assert!(
+            !engine
+                .snapshot()
+                .unwrap()
+                .containers
+                .iter()
+                .any(|container| container.names.starts_with(&format!("{name}-")))
         );
     }
 }

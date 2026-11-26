@@ -4,6 +4,8 @@
 
 ## Yêu cầu
 
+Các bước dưới đây cài daemon Rust `rdockerd`. Nếu mục tiêu là chạy project Compose có bridge, volume hoặc Dockerfile build, làm theo [hướng dẫn kết nối Docker Engine Linux](usage.md#docker-engine-linux). Desktop dùng cùng client `rdocker` với cả hai engine.
+
 - Linux amd64 với user namespaces và cgroup v2. WSL 2 là môi trường kiểm thử riêng.
 - Rust và Cargo hỗ trợ edition 2024, Docker CLI và Youki trong `PATH`. Có thể chỉ định đường dẫn bằng các biến môi trường trong [cấu hình](operations.md#cấu-hình).
 - Với Youki rootless, cần user systemd manager và cấu hình cgroup phù hợp. Khởi động daemon bằng cùng tài khoản sẽ chạy container.
@@ -46,6 +48,8 @@ cargo build --manifest-path desktop/Cargo.toml --locked --release
 ```
 
 Trong **Connection**, nhập tên distro WSL và user đang chạy daemon. Nhập đường dẫn Linux tuyệt đối tới `target/debug/rdocker` nếu lệnh chưa nằm trong `PATH` của distro. Điền đường dẫn socket Linux đã dùng ở trên và đường dẫn Docker CLI Linux nếu cần, sau đó chọn **Apply and connect**. Desktop lưu cấu hình cục bộ. Đường dẫn Windows không thể thay cho đường dẫn Linux trong các trường này.
+
+Nếu dùng Docker Engine Linux, đặt **Unix socket** theo socket của Docker Engine. Sau khi kết nối, mở trang **Compose** để chọn file và quản lý stack.
 
 ## Dừng daemon
 

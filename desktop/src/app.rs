@@ -1,5 +1,6 @@
 //! Background engine jobs and the cache displayed by the desktop views.
 
+use crate::compose::{ComposeOperation, ComposeProject};
 use crate::engine::{Action, EngineClient, Snapshot};
 use std::sync::{Arc, mpsc};
 
@@ -19,6 +20,8 @@ pub struct Dashboard {
     pub notice: Option<&'static str>,
     /// Most recently fetched container ID and its output.
     pub logs: Option<(String, String)>,
+    /// Most recent Compose output, keyed by its project.
+    pub compose_output: Option<(ComposeProject, String)>,
     pending: Option<PendingJob>,
 }
 
@@ -36,6 +39,11 @@ enum Update {
         id: String,
         text: String,
     },
+    Compose {
+        project: ComposeProject,
+        output: Result<String, String>,
+        snapshot: Option<Result<Snapshot, String>>,
+    },
 }
 
 impl Dashboard {
@@ -48,6 +56,7 @@ impl Dashboard {
             error: None,
             notice: None,
             logs: None,
+            compose_output: None,
             pending: None,
         }
     }
@@ -93,6 +102,23 @@ impl Dashboard {
         });
     }
 
+    /// Runs one Compose operation and refreshes inventory after mutations.
+    pub fn compose(&mut self, project: ComposeProject, operation: ComposeOperation) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.compose_output = None;
+        self.begin("Running Compose", move |client| {
+            let output = client.compose(&project, operation);
+            let snapshot = operation.changes_resources().then(|| client.snapshot());
+            Ok(Update::Compose {
+                project,
+                output,
+                snapshot,
+            })
+        });
+    }
+
     fn begin(
         &mut self,
         description: &'static str,
@@ -130,18 +156,30 @@ impl Dashboard {
         match update {
             Ok(Update::Inventory { snapshot, notice }) => {
                 self.notice = notice;
-                match snapshot {
-                    Ok(snapshot) => {
-                        self.online = true;
-                        self.snapshot = Some(snapshot);
-                    }
-                    Err(error) => {
-                        self.online = false;
-                        self.error = Some(error);
-                    }
-                }
+                self.apply_inventory(snapshot);
             }
             Ok(Update::Logs { id, text }) => self.logs = Some((id, text)),
+            Ok(Update::Compose {
+                project,
+                output,
+                snapshot,
+            }) => {
+                if let Some(snapshot) = snapshot {
+                    self.apply_inventory(snapshot);
+                }
+                match output {
+                    Ok(text) => self.compose_output = Some((project, text)),
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn apply_inventory(&mut self, snapshot: Result<Snapshot, String>) {
+        self.online = snapshot.is_ok();
+        match snapshot {
+            Ok(snapshot) => self.snapshot = Some(snapshot),
             Err(error) => self.error = Some(error),
         }
     }
@@ -196,6 +234,22 @@ mod tests {
         fn logs(&self, id: &str) -> Result<String, String> {
             Ok(format!("{id}: ready"))
         }
+
+        fn compose(
+            &self,
+            project: &ComposeProject,
+            operation: ComposeOperation,
+        ) -> Result<String, String> {
+            match operation {
+                ComposeOperation::BuildUp => *self.0.lock().unwrap() = Ok(true),
+                ComposeOperation::Down => {
+                    *self.0.lock().unwrap() = Ok(false);
+                    return Err("network cleanup failed".into());
+                }
+                _ => return Err("Unexpected Compose operation".into()),
+            }
+            Ok(format!("{}: started", project.name()))
+        }
     }
 
     fn complete(dashboard: &mut Dashboard) {
@@ -225,6 +279,25 @@ mod tests {
             dashboard.logs,
             Some(("test-id".into(), "test-id: ready".into()))
         );
+    }
+
+    #[test]
+    fn compose_refreshes_after_success_and_partial_failure() {
+        let mut dashboard = Dashboard::new(Arc::new(TestEngine(Mutex::new(Ok(false)))));
+        let project = ComposeProject::new("/work/compose.yaml", "test-project").unwrap();
+        dashboard.compose(project.clone(), ComposeOperation::BuildUp);
+        complete(&mut dashboard);
+        assert!(dashboard.snapshot.as_ref().unwrap().containers[0].is_running());
+        assert_eq!(
+            dashboard.compose_output,
+            Some((project.clone(), "test-project: started".into()))
+        );
+
+        dashboard.compose(project, ComposeOperation::Down);
+        complete(&mut dashboard);
+        assert!(!dashboard.snapshot.as_ref().unwrap().containers[0].is_running());
+        assert_eq!(dashboard.error.as_deref(), Some("network cleanup failed"));
+        assert!(dashboard.compose_output.is_none());
     }
 
     #[test]

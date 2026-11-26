@@ -2,7 +2,9 @@
 
 rdocker là engine container thử nghiệm viết bằng Rust, dùng Docker CLI chính thức làm giao diện dòng lệnh và Youki làm OCI runtime. Desktop app dùng Rust, egui và kết nối tới daemon Linux qua CLI.
 
-Engine hiện hỗ trợ một profile Linux rootless giới hạn. Chạy container cần `--network none`. Docker Compose có thể triển khai project dùng image có sẵn hoặc pull từ registry, với `network_mode: none` trên từng service. Mạng bridge, publish port, volume, TTY và build chưa hoàn tất. `exec` qua Youki 0.8.0 rootless trên WSL 2 đang lỗi `EPERM`. Xem [ma trận hỗ trợ](docs/usage.md#phạm-vi-hỗ-trợ).
+Desktop và CLI có thể kết nối Docker Engine Linux qua socket được chọn để chạy Compose với mạng bridge, volume, healthcheck, Dockerfile build và log trực tiếp. Trang **Compose** trong desktop quản lý các project từ file trên Linux hoặc WSL 2. [Cấu hình Docker Compose](docs/usage.md#docker-compose)
+
+Daemon Rust `rdockerd` dùng Youki và hỗ trợ profile rootless với `--network none`. Các project Compose trên daemon này cần image có sẵn hoặc pull từ registry và phải đặt `network_mode: none` trên từng service. Xem [ma trận hỗ trợ](docs/usage.md#phạm-vi-hỗ-trợ).
 
 ## Bắt đầu
 
