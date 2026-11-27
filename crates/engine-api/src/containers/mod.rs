@@ -112,15 +112,11 @@ async fn create(
     if let Err(error) = validate_profile(&config, options.platform.as_deref()) {
         return respond(error);
     }
-    let mounts = match mounts::binds(&config["HostConfig"]) {
+    let mounts = match mounts::resolve(&config["HostConfig"], &runtime.volume_root(), &state.store)
+    {
         Ok(mounts) => mounts,
         Err(error) => return respond(invalid(error)),
     };
-    for mount in &mounts {
-        if let Err(error) = mount.check_source() {
-            return respond(invalid(error.to_string()));
-        }
-    }
     let id = match random_id() {
         Ok(id) => id,
         Err(_) => return respond(internal("unable to generate container ID")),
@@ -534,6 +530,7 @@ async fn list(State(state): State<EngineState>, Query(options): Query<ListOption
         Ok(records) => records,
         Err(_) => return respond(internal("unable to list containers")),
     };
+    let volume_root = state.runtime.as_ref().map(Runtime::volume_root);
     let records: Vec<_> = records.into_iter().filter(|record| all || record.status == "running")
         .filter_map(|record| {
             let config = config(&record);
@@ -545,7 +542,7 @@ async fn list(State(state): State<EngineState>, Query(options): Query<ListOption
                 "ImageID": record.image, "Command": command(&config), "Created": record.created,
                 "Labels": config["Labels"], "State": state, "Status": state, "Ports": [],
                 "HostConfig": {"NetworkMode": config["HostConfig"]["NetworkMode"]},
-                "NetworkSettings": {"Networks": {}}, "Mounts": mounts::inspect(&config)}))
+                "NetworkSettings": {"Networks": {}}, "Mounts": mounts::inspect(&config, volume_root.as_deref())}))
         }).collect();
     Json(records).into_response()
 }
@@ -557,8 +554,9 @@ async fn inspect(State(state): State<EngineState>, Path(name): Path<String>) -> 
     };
     let config = config(&record);
     let name = format!("/{}", record.name);
+    let volume_root = state.runtime.as_ref().map(Runtime::volume_root);
     Json(json!({"Id": record.id, "Name": name, "Image": record.image, "Config": config,
-        "HostConfig": config["HostConfig"], "NetworkSettings": {"Networks": {}, "Ports": {}}, "Mounts": mounts::inspect(&config),
+        "HostConfig": config["HostConfig"], "NetworkSettings": {"Networks": {}, "Ports": {}}, "Mounts": mounts::inspect(&config, volume_root.as_deref()),
         "State": {"Status": status(&record), "Running": record.status == "running",
             "ExitCode": record.exit_code.unwrap_or_default(), "Error": record.runtime_error.unwrap_or_default()}})).into_response()
 }

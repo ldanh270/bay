@@ -129,7 +129,7 @@ async fn list(State(state): State<EngineState>) -> Response {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     name.len() <= 255
         && name.starts_with(|ch: char| ch.is_ascii_alphanumeric())
         && name
@@ -150,7 +150,7 @@ fn secure_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn mountpoint(root: &Path, name: &str) -> PathBuf {
+pub(crate) fn mountpoint(root: &Path, name: &str) -> PathBuf {
     root.join(name).join("_data")
 }
 

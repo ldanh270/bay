@@ -87,6 +87,19 @@ if [ "${RDOCKER_TEST_BIND:-0}" = 1 ]; then
     printf 'Rootless read-only and writable bind mounts OK\n'
 fi
 
+if [ "${RDOCKER_TEST_VOLUME:-0}" = 1 ]; then
+    "$client" volume create --label com.docker.compose.project=fixture fixture-data >/dev/null
+    volume='type=volume,src=fixture-data,dst=/data,volume-nocopy'
+    timeout 25 "$client" run --rm --pull=never --network=none --cap-drop=ALL \
+        --mount "$volume" "$image" sh -c 'printf "persisted\n" > /data/proof'
+    actual=$(timeout 25 "$client" run --rm --pull=never --network=none --cap-drop=ALL \
+        --mount "$volume,readonly" "$image" cat /data/proof)
+    test "$actual" = persisted
+    test "$("$client" volume inspect fixture-data --format '{{index .Labels "com.docker.compose.project"}}')" = fixture
+    check_removed
+    printf 'Named volume preserved data across container recreation\n'
+fi
+
 if [ "${RDOCKER_TEST_STOP:-0}" = 1 ]; then
     check_stop() {
         expected=$1
