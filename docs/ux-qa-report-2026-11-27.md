@@ -15,9 +15,16 @@
 | UX-12 đến UX-15, UX-22 | Run có bộ chọn image cục bộ, đường sang Pull/Compose, kiểm tra dữ liệu nhập, Enter để gửi và bảo vệ nháp khi click bên ngoài. Xác nhận Remove hiển thị loại tài nguyên, định danh và đích engine. |
 | UX-16 đến UX-21 | Compose nhận đường dẫn Windows và có nút Browse, hiển thị trạng thái và khả năng engine, giữ riêng kết quả lệnh/log/status, nhớ file theo profile và kiểm tra tên project thực trước khi xác nhận Down. Refresh/F5 kiểm tra project hiện hành. |
 
-Kiểm thử sandbox dùng dữ liệu giả lập cho UI và bước chuẩn bị engine trong bộ cài. Cần nghiệm thu thêm với WSL/Docker thật trong môi trường QA riêng, gồm khởi chạy Compose, bộ cài đầy đủ, file picker và hiển thị native theo DPI. Dừng tiến trình CLI có thể để lại thay đổi đã áp dụng trên engine. Sau khi dừng, app đối chiếu lại danh sách tài nguyên và báo người dùng kiểm tra trạng thái trước khi thử lại.
+Đợt kiểm thử sandbox đầu tiên dùng dữ liệu giả lập cho UI và bước chuẩn bị engine trong bộ cài. Kết quả nghiệm thu với engine thật được ghi bên dưới. Dừng tiến trình CLI có thể để lại thay đổi đã áp dụng trên engine. Sau khi dừng, app đối chiếu lại danh sách tài nguyên và báo người dùng kiểm tra trạng thái trước khi thử lại.
 
-Đợt kiểm thử sau sửa đạt 46 test Desktop, 22 test workspace và Clippy. Bài tích hợp Compose cần Docker Engine thật vẫn được bỏ qua trong sandbox.
+Đợt kiểm thử sau sửa đạt 46 test Desktop, 22 test workspace và Clippy. Bài tích hợp Compose chạy riêng với Docker Engine thật trong đợt nghiệm thu bên dưới.
+
+### Nghiệm thu với WSL và Docker thật
+
+- **Setup và CLI.** Cài sạch Ubuntu Base đã xác minh checksum trong một distro WSL 2 riêng. Setup hoàn tất Desktop khi gặp lỗi đăng ký PATH có chủ đích, lần chạy lại phục hồi khóa PATH QA. CLI cài trong QA tự kiểm tra được distro. Desktop `--check` kết nối thành công sau khi dừng và khởi động lại distro. Docker Engine 29.10.1 báo rootless.
+- **Compose.** Bài `compose_through_desktop_adapter` qua trên Docker Compose v5.8.0 và Buildx v0.39.1. Đã kiểm tra build Dockerfile, nhận đường dẫn Windows của fixture, khởi chạy, status, log, restart, stop và down. CLI Windows cũng build và chạy project thành công. Cài lại Setup giữ nguyên ID container của fixture.
+- **Cửa sổ Windows native.** Bản cài mới hiển thị và chọn được cả hai dòng Containers, hiện exit code và đọc được log có timestamp từ engine thật. Nút Browse mở hộp thoại Windows và có thể hủy. Việc chọn file trong hộp thoại chưa hoàn tất khi dừng thao tác cửa sổ. Chưa chạy ma trận DPI, High Contrast, IME và Narrator.
+- **Gỡ cài đặt.** Uninstaller xóa Desktop/CLI, phục hồi khóa PATH của QA, giữ đĩa WSL và chính container đã tạo. Đã xác minh bằng ID container sau khi gỡ. Sau nghiệm thu, distro riêng và khóa registry do bài test tạo đã được dọn.
 
 Lần kiểm thử ban đầu ghi nhận ba vấn đề ảnh hưởng trực tiếp đến luồng chính. Thử kết nối sai có thể ghi đè cấu hình đang dùng được, lỗi Run/Pull làm mất nội dung đã nhập, và bản cài đang mở có thể hiển thị bảng Containers trống dù có dữ liệu. Bản dựng sau sửa đã hiển thị các dòng container trong kiểm thử headless. Cần xác nhận hiển thị trên cửa sổ native dùng gói cài mới.
 

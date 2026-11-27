@@ -39,10 +39,11 @@ function Invoke-Client([string[]]$Arguments) {
     Push-Location $fixture
     try {
         $env:Path = "$( [Environment]::ExpandEnvironmentVariables((Get-QAPath)) );$savedPath"
-        if ((Get-Command rdocker.exe -CommandType Application).Source -ne $windowsClient) {
+        $resolved = Get-Command rdocker.exe -CommandType Application -All | Select-Object -First 1
+        if ($resolved.Source -ne $windowsClient) {
             throw 'PATH did not resolve the CLI installed by QA Setup.'
         }
-        & rdocker.exe @Arguments
+        & $windowsClient @Arguments
         if ($LASTEXITCODE -ne 0) { throw "QA engine command failed: $Arguments" }
     } finally {
         $env:Path = $savedPath

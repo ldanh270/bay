@@ -17,6 +17,8 @@ Desktop tests có bài render egui headless, không cần mở cửa sổ. Rustd
 
 Trên Windows, `cargo run --manifest-path desktop/Cargo.toml --locked` có thể đọc cấu hình engine do Setup tạo tại thư mục cài mặc định. Để test trên engine riêng, chỉ định profile test bằng `RDOCKER_DESKTOP_CONNECTION`.
 
+Đặt `RDOCKER_DESKTOP_STORAGE` thành đường dẫn tuyệt đối tới file trạng thái trong thư mục QA để phiên Desktop kiểm thử dùng riêng kích thước cửa sổ, profile đã lưu và các tùy chọn UI.
+
 Quy trình tạo và cài file Windows `Setup.exe` nằm trong [tài liệu cài đặt](installation.md#tạo-file-setup-từ-source).
 
 ## Tích hợp Linux

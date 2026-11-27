@@ -72,6 +72,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1150.0, 730.0])
             .with_min_inner_size([800.0, 540.0]),
+        persistence_path: std::env::var_os("RDOCKER_DESKTOP_STORAGE")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from),
         ..Default::default()
     };
     eframe::run_native(
