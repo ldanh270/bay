@@ -313,6 +313,12 @@ impl Desktop {
             ui.add(egui::Label::new(RichText::new(line).color(MUTED)).truncate())
                 .on_hover_text(line);
         }
+        if (self.dialog.is_none() || self.form_in_background)
+            && self.dashboard.can_cancel_command()
+            && chrome::stop_command_button(ui)
+        {
+            self.dashboard.cancel_command();
+        }
         if let Some(error) = engine_error {
             card().show(ui, |ui| connection::diagnosis(ui, error));
         }
@@ -577,6 +583,7 @@ impl Desktop {
                 connection: &self.connection,
                 target_label: self.target_label(),
                 progress: progress.as_deref(),
+                can_cancel: self.dashboard.can_cancel_command(),
             };
             match dialog.show(
                 ctx,
@@ -605,6 +612,10 @@ impl Desktop {
                     self.dialog = Some(dialog);
                     self.form_in_background = true;
                 }
+                DialogResult::StopCommand(dialog) => {
+                    self.dialog = Some(dialog);
+                    self.dashboard.cancel_command();
+                }
                 DialogResult::Closed => {
                     self.form_error = None;
                     self.dialog = self.return_to_run.take();
@@ -614,6 +625,9 @@ impl Desktop {
         self.confirm_exit(ctx);
         if self.dashboard.busy().is_some() {
             ctx.request_repaint_after(Duration::from_millis(75));
+        } else if self.dashboard.snapshot.is_some() {
+            // Keep elapsed inventory, log, and Compose labels current while idle.
+            ctx.request_repaint_after(Duration::from_secs(5));
         }
     }
 }

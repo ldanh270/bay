@@ -37,6 +37,7 @@ pub struct Dashboard {
 enum JobKind {
     Connection,
     Engine,
+    Cancellable,
 }
 
 struct PendingJob {
@@ -134,6 +135,18 @@ impl Dashboard {
         Some((&job.subject, job.started.elapsed(), job.progress.latest()))
     }
 
+    pub fn can_cancel_command(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|job| job.progress.can_cancel())
+    }
+
+    pub fn cancel_command(&self) {
+        if let Some(job) = &self.pending {
+            job.progress.request_cancel();
+        }
+    }
+
     pub fn compose_outputs(&self, project: &ComposeProject) -> Option<&ComposeOutputs> {
         self.compose_outputs
             .iter()
@@ -163,6 +176,11 @@ impl Dashboard {
     pub fn perform(&mut self, action: Action) {
         let (description, notice) = feedback(&action);
         let form = matches!(&action, Action::Pull(_) | Action::Run { .. });
+        let kind = if matches!(&action, Action::Pull(_)) {
+            JobKind::Cancellable
+        } else {
+            JobKind::Engine
+        };
         let subject = match &action {
             Action::Run { image, .. } | Action::Pull(image) | Action::RemoveImage(image) => {
                 image.clone()
@@ -173,20 +191,15 @@ impl Dashboard {
             | Action::RemoveContainer(id)
             | Action::RemoveUntaggedImage(id) => id.chars().take(12).collect(),
         };
-        self.begin(
-            description,
-            subject,
-            JobKind::Engine,
-            move |client, progress| {
-                let result = client.perform_with_progress(&action, progress);
-                Update::Action {
-                    snapshot: client.inventory(),
-                    result,
-                    notice,
-                    form,
-                }
-            },
-        );
+        self.begin(description, subject, kind, move |client, progress| {
+            let result = client.perform_with_progress(&action, progress);
+            Update::Action {
+                snapshot: client.inventory(),
+                result,
+                notice,
+                form,
+            }
+        });
     }
 
     /// Schedules an output read whose result is keyed by the container ID.
@@ -214,10 +227,15 @@ impl Dashboard {
             ComposeOperation::Status => "Checking Compose project",
             ComposeOperation::Logs => "Reading Compose logs",
         };
+        let kind = if matches!(operation, ComposeOperation::Up | ComposeOperation::BuildUp) {
+            JobKind::Cancellable
+        } else {
+            JobKind::Engine
+        };
         self.begin(
             description,
             project.file().into(),
-            JobKind::Engine,
+            kind,
             move |client, progress| {
                 let result = client.compose_with_progress(&project, operation, progress);
                 let completed_at = SystemTime::now();
@@ -247,7 +265,7 @@ impl Dashboard {
         }
         let (sender, result) = mpsc::channel();
         let client = Arc::clone(&self.client);
-        let progress = Progress::default();
+        let progress = Progress::new(kind == JobKind::Cancellable);
         let publisher = progress.clone();
         std::thread::spawn(move || {
             let _ = sender.send(op(client.as_ref(), &publisher));

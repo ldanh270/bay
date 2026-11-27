@@ -29,6 +29,7 @@ pub(super) enum DialogResult {
     OpenPull(Dialog),
     OpenCompose,
     Background(Dialog),
+    StopCommand(Dialog),
     Closed,
 }
 
@@ -37,6 +38,7 @@ pub(super) struct DialogEnvironment<'a> {
     pub connection: &'a Connection,
     pub target_label: &'a str,
     pub progress: Option<&'a str>,
+    pub can_cancel: bool,
 }
 
 #[derive(Default)]
@@ -48,6 +50,7 @@ enum DialogIntent {
     Pull,
     Compose,
     Background,
+    StopCommand,
 }
 
 impl Dialog {
@@ -73,6 +76,7 @@ impl Dialog {
             connection,
             target_label,
             progress,
+            can_cancel,
         } = environment;
         let (kind, title, submit) = match &self {
             Self::Pull(_) => ("pull", "Pull image", "Pull"),
@@ -172,6 +176,9 @@ impl Dialog {
                     if !remove && ui.button("Continue in background").clicked() {
                         intent = DialogIntent::Background;
                     }
+                    if can_cancel && super::chrome::stop_command_button(ui) {
+                        intent = DialogIntent::StopCommand;
+                    }
                     return;
                 }
                 let submit = if remove {
@@ -217,6 +224,7 @@ impl Dialog {
             DialogIntent::Pull => DialogResult::OpenPull(self),
             DialogIntent::Compose => DialogResult::OpenCompose,
             DialogIntent::Background => DialogResult::Background(self),
+            DialogIntent::StopCommand => return DialogResult::StopCommand(self),
             DialogIntent::None if !busy && close => DialogResult::Closed,
             DialogIntent::None => return DialogResult::Open(self),
         };

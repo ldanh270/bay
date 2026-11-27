@@ -162,3 +162,9 @@ pub(super) fn error_excerpt(error: &str) -> String {
     }
     excerpt
 }
+
+pub(super) fn stop_command_button(ui: &mut Ui) -> bool {
+    ui.button("Stop CLI command")
+        .on_hover_text("The engine may already have changed resources. The app will refresh them.")
+        .clicked()
+}

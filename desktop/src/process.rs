@@ -8,11 +8,78 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Latest meaningful line of a command's live output, bounded for display.
 #[derive(Clone, Default)]
-pub(super) struct Progress(Arc<Mutex<Option<String>>>);
+pub(super) struct Progress(Arc<Mutex<ProgressState>>);
+
+#[derive(Default)]
+struct ProgressState {
+    latest: Option<String>,
+    cancellation: Cancellation,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Cancellation {
+    #[default]
+    Unavailable,
+    Ready,
+    Running,
+    Requested,
+}
 
 impl Progress {
+    pub(super) fn new(cancellable: bool) -> Self {
+        let cancellation = if cancellable {
+            Cancellation::Ready
+        } else {
+            Cancellation::Unavailable
+        };
+        Self(Arc::new(Mutex::new(ProgressState {
+            latest: None,
+            cancellation,
+        })))
+    }
+
     pub(super) fn latest(&self) -> Option<String> {
-        self.0.lock().ok()?.clone()
+        let state = self.0.lock().ok()?;
+        if state.cancellation == Cancellation::Requested {
+            Some("Stopping the CLI command…".into())
+        } else {
+            state.latest.clone()
+        }
+    }
+
+    pub(super) fn can_cancel(&self) -> bool {
+        self.cancellation() == Cancellation::Running
+    }
+
+    pub(super) fn request_cancel(&self) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        if state.cancellation != Cancellation::Running {
+            return false;
+        }
+        state.cancellation = Cancellation::Requested;
+        true
+    }
+
+    fn cancellation(&self) -> Cancellation {
+        self.0
+            .lock()
+            .map_or(Cancellation::Unavailable, |state| state.cancellation)
+    }
+
+    fn started(&self) {
+        if let Ok(mut state) = self.0.lock()
+            && state.cancellation == Cancellation::Ready
+        {
+            state.cancellation = Cancellation::Running;
+        }
+    }
+
+    fn finished(&self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.cancellation = Cancellation::Unavailable;
+        }
     }
 
     fn publish(&self, chunk: &[u8]) {
@@ -30,9 +97,9 @@ impl Progress {
             .take(160)
             .collect();
         if !line.is_empty()
-            && let Ok(mut latest) = self.0.lock()
+            && let Ok(mut state) = self.0.lock()
         {
-            *latest = Some(line);
+            state.latest = Some(line);
         }
     }
 }
@@ -75,19 +142,38 @@ pub(super) fn run_with_progress(
     let mut child = command
         .spawn()
         .map_err(|error| format!("Could not launch rdocker: {error}"))?;
+    if let Some(progress) = &progress {
+        progress.started();
+    }
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let deadline = Instant::now() + timeout;
     let out = capture(stdout, limit, progress.clone());
-    let err = capture(stderr, limit, progress);
+    let err = capture(stderr, limit, progress.clone());
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => break Ok(status),
+            Ok(None)
+                if progress
+                    .as_ref()
+                    .is_some_and(|progress| progress.cancellation() == Cancellation::Requested) =>
+            {
+                let message = match child.kill() {
+                    Ok(()) => {
+                        let _ = child.wait();
+                        "Canceled the CLI command. The engine may already have changed resources. Check the latest state before retrying.".into()
+                    }
+                    Err(error) => format!(
+                        "Could not stop the CLI command: {error}. Check the engine before retrying."
+                    ),
+                };
+                break Err(message);
+            }
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(35)),
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(match result {
+                break Err(match result {
                     Err(error) => format!("Could not wait for rdocker: {error}"),
                     Ok(_) => format!(
                         "rdocker did not respond within {} seconds.",
@@ -97,6 +183,10 @@ pub(super) fn run_with_progress(
             }
         }
     };
+    if let Some(progress) = &progress {
+        progress.finished();
+    }
+    let status = status?;
     let stdout = receive(out, deadline)?;
     let stderr = receive(err, deadline)?;
     if !status.success() {
@@ -235,5 +325,42 @@ mod tests {
         assert_eq!(progress.latest().as_deref(), Some("second layer"));
         progress.publish(&vec![b'x'; 8192]);
         assert!(progress.latest().unwrap().len() <= 160);
+    }
+
+    #[test]
+    fn a_cancellable_command_stops_waiting_before_its_deadline() {
+        let progress = Progress::new(true);
+        let command = if cfg!(windows) {
+            let mut command = Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 10",
+            ]);
+            command
+        } else {
+            let mut command = Command::new("sleep");
+            command.arg("10");
+            command
+        };
+        let status = progress.clone();
+        let worker = thread::spawn(move || {
+            run_with_progress(command, Duration::from_secs(10), 128, Some(status))
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !progress.can_cancel() && !worker.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the fixture command never started"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(progress.request_cancel());
+        assert!(
+            matches!(worker.join().unwrap(), Err(error) if error.contains("Canceled the CLI command"))
+        );
+        assert!(Instant::now() < deadline);
+        assert!(!progress.can_cancel());
     }
 }
