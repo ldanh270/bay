@@ -3,6 +3,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+mod volumes;
+pub use volumes::VolumeRecord;
+
 pub struct Store {
     connection: Mutex<Connection>,
 }
@@ -84,6 +87,11 @@ impl Store {
                  config TEXT NOT NULL,
                  status TEXT NOT NULL DEFAULT 'created',
                  exit_code INTEGER
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS volumes (
+                 name TEXT PRIMARY KEY,
+                 labels_json TEXT NOT NULL,
+                 created INTEGER NOT NULL DEFAULT (unixepoch())
              ) STRICT;
              CREATE TABLE IF NOT EXISTS image_refs (
                  reference TEXT PRIMARY KEY,

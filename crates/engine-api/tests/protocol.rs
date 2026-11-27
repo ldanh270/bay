@@ -43,6 +43,58 @@ async fn json(response: axum::response::Response) -> Value {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn named_volume_creation_is_idempotent_and_persists_labels() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("engine.sqlite3");
+    let open_router = || {
+        router(EngineState {
+            store: Arc::new(Store::open(&database).unwrap()),
+            id: "engine-under-test".into(),
+            blobs: rdocker_images::BlobStore::open(root.path().join("blobs")).unwrap(),
+            runtime: Some(
+                rdocker_engine_api::Runtime::open(root.path(), std::env::current_exe().unwrap())
+                    .unwrap(),
+            ),
+        })
+    };
+    let app = open_router();
+    for project in ["first", "ignored-on-retry"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/volumes/create")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "Name": "database", "Driver": "local",
+                "Labels": { "com.docker.compose.project": project } })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let volume = json(response).await;
+        assert_eq!(volume["Name"], "database");
+        assert_eq!(volume["Labels"]["com.docker.compose.project"], "first");
+        let mountpoint = std::path::Path::new(volume["Mountpoint"].as_str().unwrap());
+        assert!(mountpoint.starts_with(root.path()) && mountpoint.is_dir());
+    }
+    drop(app);
+    let response = call(&open_router(), Method::GET, "/volumes/database").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json(response).await["Labels"]["com.docker.compose.project"],
+        "first"
+    );
+    let response = call(&open_router(), Method::GET, "/volumes").await;
+    assert_eq!(json(response).await["Volumes"].as_array().unwrap().len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn wait_returns_the_first_exit_even_if_the_container_has_started_again() {
     let state = state();
     let store = Arc::clone(&state.store);

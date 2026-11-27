@@ -60,6 +60,10 @@ impl Runtime {
         self.root.join("containers").join(id)
     }
 
+    pub(crate) fn volume_root(&self) -> PathBuf {
+        self.root.join("volumes")
+    }
+
     pub(super) fn prepare(
         &self,
         id: &str,

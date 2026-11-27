@@ -13,6 +13,8 @@ mod images;
 #[cfg(target_os = "linux")]
 mod inventory;
 #[cfg(target_os = "linux")]
+mod volumes;
+#[cfg(target_os = "linux")]
 pub use containers::{Runtime, monitor};
 
 const API_VERSION: &str = "1.40";
@@ -45,6 +47,7 @@ pub fn router(state: EngineState) -> Router {
         .route("/images/create", axum::routing::post(images::pull))
         .route("/images/get", get(images::save))
         .merge(inventory::routes())
+        .merge(volumes::routes())
         .merge(containers::routes());
 
     Router::new()
