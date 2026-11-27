@@ -4,7 +4,22 @@
 
 **38 phát hiện** gồm 11 bug hoặc hành vi sai và 27 vấn đề trải nghiệm. Có 3 mục P1, 31 mục P2 và 4 mục P3.
 
-Ba việc ảnh hưởng trực tiếp đến luồng chính: thử kết nối sai có thể ghi đè cấu hình đang dùng được, lỗi Run/Pull làm mất nội dung đã nhập, và bản cài đang mở có thể hiển thị bảng Containers trống dù có dữ liệu. Bản dựng từ mã hiện tại đã hiển thị các dòng container trong kiểm thử headless. Cần xác nhận lại việc hiển thị trên gói cài mới trước khi đóng lỗi của bản cài.
+## Kết quả sau sửa
+
+| Mục báo cáo | Thay đổi đã kiểm tra |
+| --- | --- |
+| BUG-01 đến BUG-10 | Kiểm thử render và chọn hàng của Containers. Thử profile trước khi lưu, giữ nháp Run/Pull sau lỗi, hiển thị hành động đúng trạng thái container, gắn lỗi log/Compose theo ngữ cảnh, và làm mới trạng thái sau khi thao tác thất bại. Lỗi một danh sách giữ cache của danh sách đó, đồng thời các danh sách khác tiếp tục cập nhật. |
+| BUG-11, UX-24, UX-25, UX-27 | Setup hoàn tất Desktop và đưa cách mở CLI khi thêm PATH thất bại. Installer có lỗi theo từng bước, mở log và giải thích dữ liệu WSL được giữ khi gỡ. CLI có `--help` cục bộ và `--wsl-status`. Smoke test bộ cài dùng engine giả lập đã qua lỗi PATH, thử lại, cài lại và gỡ. |
+| UX-01 đến UX-04, UX-23, UX-26 | Có chẩn đoán, Retry, sao chép lỗi, thông tin profile đang dùng và khôi phục cấu hình Setup. Inventory có thời điểm đọc. Tác vụ dài hiện tiến độ CLI và cho refresh danh sách độc lập. Pull/Run có thể tiếp tục ở nền. Pull và Compose Start/Build có thể dừng tiến trình CLI và đối chiếu lại tài nguyên. App cảnh báo trước khi đóng phiên WSL đang quản lý container. |
+| UX-05 đến UX-11 | Inspector hiện hành động ở cửa sổ nhỏ, giữ đúng mục đã chọn, giữ bộ lọc theo trang và hiển thị số kết quả. Có sao chép ID/reference, xem thông tin trạng thái engine cung cấp, tìm và sao chép log. Image untagged có ID và được kiểm tra còn untagged trước khi xóa. |
+| UX-12 đến UX-15, UX-22 | Run có bộ chọn image cục bộ, đường sang Pull/Compose, kiểm tra dữ liệu nhập, Enter để gửi và bảo vệ nháp khi click bên ngoài. Xác nhận Remove hiển thị loại tài nguyên, định danh và đích engine. |
+| UX-16 đến UX-21 | Compose nhận đường dẫn Windows và có nút Browse, hiển thị trạng thái và khả năng engine, giữ riêng kết quả lệnh/log/status, nhớ file theo profile và kiểm tra tên project thực trước khi xác nhận Down. Refresh/F5 kiểm tra project hiện hành. |
+
+Kiểm thử sandbox dùng dữ liệu giả lập cho UI và bước chuẩn bị engine trong bộ cài. Cần nghiệm thu thêm với WSL/Docker thật trong môi trường QA riêng, gồm khởi chạy Compose, bộ cài đầy đủ, file picker và hiển thị native theo DPI. Dừng tiến trình CLI có thể để lại thay đổi đã áp dụng trên engine. Sau khi dừng, app đối chiếu lại danh sách tài nguyên và báo người dùng kiểm tra trạng thái trước khi thử lại.
+
+Đợt kiểm thử sau sửa đạt 46 test Desktop, 22 test workspace và Clippy. Bài tích hợp Compose cần Docker Engine thật vẫn được bỏ qua trong sandbox.
+
+Lần kiểm thử ban đầu ghi nhận ba vấn đề ảnh hưởng trực tiếp đến luồng chính. Thử kết nối sai có thể ghi đè cấu hình đang dùng được, lỗi Run/Pull làm mất nội dung đã nhập, và bản cài đang mở có thể hiển thị bảng Containers trống dù có dữ liệu. Bản dựng sau sửa đã hiển thị các dòng container trong kiểm thử headless. Cần xác nhận hiển thị trên cửa sổ native dùng gói cài mới.
 
 ## Phạm vi và cách đọc
 

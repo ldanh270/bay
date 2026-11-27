@@ -57,9 +57,21 @@ function Get-ArchiveSha256([string]$Archive) {
     }
 }
 
-New-Item -ItemType Directory -Force -Path $InstallDirectory | Out-Null
-Start-Transcript -LiteralPath $logPath -Append | Out-Null
+function Set-SetupStage([int]$FailureCode, [string]$Name) {
+    $script:stageFailureCode = $FailureCode
+    $script:stageName = $Name
+    Write-Host "Setup: $Name"
+}
+
+# The installer uses these exit codes to show stage-specific recovery steps.
+$transcriptStarted = $false
 try {
+    Set-SetupStage 20 'Create the setup log'
+    New-Item -ItemType Directory -Force -Path $InstallDirectory | Out-Null
+    Start-Transcript -LiteralPath $logPath -Append | Out-Null
+    $transcriptStarted = $true
+
+    Set-SetupStage 21 'Check Windows Subsystem for Linux (WSL 2)'
     if (!(Test-WslAvailable)) {
         if ($ExistingWslOnly) { throw 'This test installer requires working WSL 2.' }
 
@@ -76,11 +88,13 @@ try {
     if (!$registration) {
         $archive = Join-Path $PSScriptRoot 'ubuntu-base.tar.gz'
         try {
-            Write-Host 'Downloading Ubuntu Base for the private WSL engine.'
+            Set-SetupStage 22 'Download Ubuntu Base for the private engine'
             Invoke-WebRequest -UseBasicParsing -Uri $rootfsUrl -OutFile $archive -TimeoutSec 180
+            Set-SetupStage 23 'Verify the Ubuntu Base checksum'
             if ((Get-ArchiveSha256 $archive) -ne $rootfsSha256) {
                 throw 'Ubuntu Base checksum did not match.'
             }
+            Set-SetupStage 24 "Create the WSL distribution '$Distribution'"
             New-Item -ItemType Directory -Force -Path $EngineDirectory | Out-Null
             Invoke-Wsl @('--import', $Distribution, $EngineDirectory, $archive, '--version', '2')
         } finally {
@@ -89,12 +103,13 @@ try {
         $registration = Get-WslDistribution
         if (!$registration) { throw "WSL did not register '$Distribution'." }
     }
+    Set-SetupStage 25 "Check the location of the WSL distribution '$Distribution'"
     Assert-EngineDirectory $registration
 
+    Set-SetupStage 26 'Configure Docker Engine, Compose and Buildx'
     & $wsl --distribution $Distribution --user root --cd / --exec test -f /var/lib/rdocker/engine-configured
     $configured = $LASTEXITCODE -eq 0
     if (!$configured) {
-        Write-Host 'Installing Docker Engine, Compose and Buildx inside WSL.'
         Invoke-WebRequest -UseBasicParsing -Uri 'https://download.docker.com/linux/ubuntu/gpg' `
             -OutFile (Join-Path $PSScriptRoot 'docker.asc') -TimeoutSec 60
     }
@@ -103,13 +118,16 @@ try {
     & $wsl --distribution $Distribution --user root --cd / --exec test -d /run/systemd/system
     if ($LASTEXITCODE -ne 0) { Invoke-Wsl @('--terminate', $Distribution) }
 
+    Set-SetupStage 27 'Start and check the private Docker Engine'
     Invoke-Wsl @('--distribution', $Distribution, '--user', 'root', '--cd', $PSScriptRoot, `
         '--exec', '/bin/sh', './start-engine.sh')
+    Set-SetupStage 28 'Save the Desktop and CLI connection settings'
     $profile = @{ distro = $Distribution; user = 'rdocker'; client = '/usr/local/bin/rdocker'; socket = '/run/rdocker-engine/docker.sock' }
     [IO.File]::WriteAllText($profilePath, ($profile | ConvertTo-Json))
+    [IO.File]::WriteAllText((Join-Path $InstallDirectory 'rdocker.wsl-distro'), $Distribution)
 } catch {
-    Write-Host $_.Exception.Message
-    exit 1
+    Write-Host "Setup failed at '$stageName': $($_.Exception.Message)"
+    exit $stageFailureCode
 } finally {
-    Stop-Transcript | Out-Null
+    if ($transcriptStarted) { Stop-Transcript | Out-Null }
 }

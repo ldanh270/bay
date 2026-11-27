@@ -15,6 +15,8 @@ cargo doc --manifest-path desktop/Cargo.toml --locked --no-deps --document-priva
 
 Desktop tests có bài render egui headless, không cần mở cửa sổ. Rustdoc tạo trong `desktop/target/doc/rdocker_desktop/`.
 
+Trên Windows, `cargo run --manifest-path desktop/Cargo.toml --locked` có thể đọc cấu hình engine do Setup tạo tại thư mục cài mặc định. Để test trên engine riêng, chỉ định profile test bằng `RDOCKER_DESKTOP_CONNECTION`.
+
 Quy trình tạo và cài file Windows `Setup.exe` nằm trong [tài liệu cài đặt](installation.md#tạo-file-setup-từ-source).
 
 ## Tích hợp Linux

@@ -1,4 +1,4 @@
-# Builds both release executables and assembles the single-file Windows installer.
+# Builds the desktop and CLI binaries and assembles the Windows installer.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BuildDistribution,
@@ -42,6 +42,9 @@ try {
     & cargo build --manifest-path desktop/Cargo.toml --target-dir desktop/target @cargoFlags
     if ($LASTEXITCODE -ne 0) { throw 'Windows desktop build failed.' }
 
+    & cargo build -p rdocker --target-dir target/setup-windows @cargoFlags
+    if ($LASTEXITCODE -ne 0) { throw 'Windows CLI build failed.' }
+
     & wsl.exe @wsl $LinuxCargo build -p rdocker --target x86_64-unknown-linux-gnu `
         --target-dir target/setup-linux @cargoFlags
     if ($LASTEXITCODE -ne 0) { throw 'Linux client build failed.' }
@@ -53,6 +56,7 @@ try {
     $nsisArgs = @(
         '/V2', "/DSETUP_FILE=$setup",
         "/DWINDOWS_APP=$(Join-Path $repo 'desktop/target/release/rdocker-desktop.exe')",
+        "/DWINDOWS_CLIENT=$(Join-Path $repo 'target/setup-windows/release/rdocker.exe')",
         "/DLINUX_CLIENT=$(Join-Path $repo 'target/setup-linux/x86_64-unknown-linux-gnu/release/rdocker')"
     )
     if ($Qa) { $nsisArgs += '/DQA_BUILD' }

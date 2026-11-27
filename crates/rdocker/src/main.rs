@@ -10,6 +10,24 @@ fn main() {
         return;
     }
 
+    #[cfg(windows)]
+    match args.as_slice() {
+        [] => return windows::print_help(),
+        [argument] if ["--help", "-h", "help"].iter().any(|flag| argument == flag) => {
+            return windows::print_help();
+        }
+        [argument] if argument == "--wsl-status" => windows::status(),
+        _ => {}
+    }
+
+    #[cfg(windows)]
+    if ["RDOCKER_HOST", "RDOCKER_DOCKER_CLI"]
+        .iter()
+        .all(|key| env::var_os(key).is_none_or(|value| value.is_empty()))
+    {
+        windows::run(&args);
+    }
+
     let docker = env::var_os("RDOCKER_DOCKER_CLI").unwrap_or_else(|| "docker".into());
     let mut client = Command::new(docker);
     client
@@ -35,6 +53,9 @@ fn main() {
         126
     });
 }
+
+#[cfg(windows)]
+mod windows;
 
 fn backend() -> OsString {
     if let Some(host) = env::var_os("RDOCKER_HOST").filter(|host| !host.is_empty()) {

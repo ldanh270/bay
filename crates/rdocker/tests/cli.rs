@@ -15,6 +15,22 @@ fn local_version_does_not_require_docker() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn local_help_does_not_require_wsl_or_docker() {
+    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
+        .env("SystemRoot", "missing-rdocker-windows-fixture")
+        .env("RDOCKER_DOCKER_CLI", "missing-rdocker-client-fixture")
+        .arg("--help")
+        .output()
+        .unwrap();
+
+    assert!(result.status.success());
+    let help = String::from_utf8_lossy(&result.stdout);
+    assert!(help.contains("Usage: rdocker"));
+    assert!(help.contains("--wsl-status"));
+}
+
 #[test]
 fn external_client_failure_gets_reported() {
     let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
