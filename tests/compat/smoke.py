@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 from queue import Queue
 import subprocess
@@ -13,8 +14,8 @@ FIXTURES = Path(__file__).resolve().parent / "compose"
 ALPINE = "alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a"
 
 
-def invoke(client, *args, status=0):
-    result = subprocess.run([*client, *args], capture_output=True, text=True, timeout=90)
+def invoke(client, *args, status=0, env=None):
+    result = subprocess.run([*client, *args], capture_output=True, text=True, timeout=90, env=env)
     if result.returncode != status:
         raise RuntimeError(f"{args}: expected exit {status}, got {result.returncode}\n{result.stderr}")
     return result.stdout.strip()
@@ -23,6 +24,40 @@ def invoke(client, *args, status=0):
 def check(actual, expected, what):
     if actual != expected:
         raise RuntimeError(f"{what}: expected {expected!r}, got {actual!r}")
+
+
+def compose_args(project, *files):
+    args = ["compose", "-p", project, "--env-file", str(FIXTURES / ".env")]
+    for file in files:
+        args.extend(("-f", str(FIXTURES / file)))
+    return args
+
+
+def check_config(client, reference):
+    env = os.environ.copy()
+    for key in ("RDOCKER_FIXTURE_GREETING", "RDOCKER_FIXTURE_EMPTY", "COMPOSE_PROFILES"):
+        env.pop(key, None)
+    env["RDOCKER_FIXTURE_EMPTY"] = ""
+    fixtures = (
+        ("main", compose_args("rdocker-config", "compose.yaml", "override.yaml", "build.yaml")),
+        ("profiles", [*compose_args("rdocker-config", "config.yaml"), "--profile", "tools"]),
+    )
+    for name, args in fixtures:
+        command = [*args, "config", "--format", "json"]
+        model = json.loads(invoke(client, *command, env=env))
+        if name == "main":
+            check(model["services"]["probe"]["environment"],
+                  {"GREETING": "rdocker-fixture", "EXTRA": "merged"}, "interpolation and overrides")
+            check(model["services"]["artifact"]["build"]["network"], "none", "build network")
+        else:
+            check(set(model["services"]), {"primary", "tool"}, "profile and local include")
+            check(model["services"]["primary"]["environment"],
+                  {"EMPTY": "", "DEFAULTED": "fallback", "DOLLAR": "$$VALUE"},
+                  "empty/default interpolation and escaped dollar")
+        if reference:
+            expected = json.loads(invoke(reference, *command, env=env))
+            check(model, expected, f"normalized config for {name} matches reference")
+    print("config OK (overrides, interpolation, build, profiles and include)")
 
 
 def check_follow(client, compose):
@@ -53,9 +88,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", default="docker")
     parser.add_argument("--context")
-    parser.add_argument("--level", choices=("engine", "run", "compose", "build"), default="engine")
+    parser.add_argument("--reference-client", help="Compare normalized config against this executable")
+    parser.add_argument("--level", choices=("config", "engine", "run", "compose", "build"), default="engine")
     args = parser.parse_args()
     client = [args.client, "--context", args.context] if args.context else [args.client]
+    if args.level == "config":
+        check_config(client, [args.reference_client] if args.reference_client else None)
+        return
 
     version = json.loads(invoke(client, "version", "--format", "{{json .Server}}"))
     check(version["Os"], "linux", "server OS")
@@ -72,8 +111,7 @@ def main():
         return
 
     project = f"rdocker-compat-{uuid.uuid4().hex[:12]}"
-    compose = ["compose", "-p", project, "--env-file", str(FIXTURES / ".env"),
-               "-f", str(FIXTURES / "compose.yaml"), "-f", str(FIXTURES / "override.yaml")]
+    compose = compose_args(project, "compose.yaml", "override.yaml")
     model = json.loads(invoke(client, *compose, "config", "--format", "json"))
     check(model["services"]["probe"]["environment"],
           {"GREETING": "rdocker-fixture", "EXTRA": "merged"}, "Compose interpolation and overrides")
@@ -103,8 +141,7 @@ def main():
         return
 
     image = f"{project}-artifact:latest"
-    build = ["compose", "-p", project, "--env-file", str(FIXTURES / ".env"),
-             "-f", str(FIXTURES / "build.yaml")]
+    build = compose_args(project, "build.yaml")
     invoke(client, *build, "build")
     try:
         check(invoke(client, "run", "--rm", "--pull=never", "--network=none", image),
