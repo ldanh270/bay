@@ -91,7 +91,12 @@ pub(super) fn navigation(
     clicked
 }
 
-pub(super) fn heading(ui: &mut Ui, page: Page, ready: bool, busy: bool) -> Option<HeaderEvent> {
+pub(super) fn heading(
+    ui: &mut Ui,
+    page: Page,
+    ready: bool,
+    can_refresh: bool,
+) -> Option<HeaderEvent> {
     ui.horizontal(|ui| {
         ui.label(RichText::new(page.title()).size(32.0).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -102,9 +107,14 @@ pub(super) fn heading(ui: &mut Ui, page: Page, ready: bool, busy: bool) -> Optio
                 Page::Connection => return None,
             };
             let new = primary.is_some_and(|label| primary_button(ui, ready, label).clicked());
+            let (refresh_label, shortcut) = if page == Page::Compose {
+                ("Refresh project", "Check the current Compose project (F5)")
+            } else {
+                ("Refresh", "Refresh resources (F5)")
+            };
             let refresh = ui
-                .add_enabled(!busy, Button::new("Refresh"))
-                .on_hover_text("Refresh resources (F5)")
+                .add_enabled(can_refresh, Button::new(refresh_label))
+                .on_hover_text(shortcut)
                 .clicked();
             if new {
                 Some(HeaderEvent::Primary)
@@ -136,7 +146,19 @@ pub(super) fn feedback(ui: &mut Ui, busy: Option<&str>, notice: Option<&str>, er
             .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.colored_label(DANGER, error);
+                ui.colored_label(DANGER, error_excerpt(error));
+                if error.len() > 1200 && ui.small_button("Copy full error").clicked() {
+                    ui.ctx().copy_text(error.into());
+                }
             });
     }
+}
+
+pub(super) fn error_excerpt(error: &str) -> String {
+    let mut characters = error.chars();
+    let mut excerpt: String = characters.by_ref().take(1200).collect();
+    if characters.next().is_some() {
+        excerpt.push('…');
+    }
+    excerpt
 }

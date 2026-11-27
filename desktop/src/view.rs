@@ -1,7 +1,9 @@
 //! Native window shell and dispatch of view interactions to the application.
 
 use crate::app::Dashboard;
+use crate::compose::{ComposeOperation, ComposeProject};
 use crate::engine::{Connection, EngineClient};
+use crate::process::elapsed_label;
 use eframe::egui::{self, Frame, RichText, Ui};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,11 +18,18 @@ mod resources;
 mod theme;
 
 use chrome::HeaderEvent;
-use dialogs::{Dialog, DialogResult};
+use dialogs::{Dialog, DialogEnvironment, DialogResult};
 use resources::ResourceEvent;
 use theme::{INK, MUTED, PAPER, card};
 
 const PROFILE_KEY: &str = "connection";
+const RECENT_COMPOSE_KEY: &str = "compose-profile";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RecentCompose {
+    profile: Connection,
+    project: ComposeProject,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -47,17 +56,24 @@ pub struct Desktop {
     connect: fn(Connection) -> Arc<dyn EngineClient>,
     connection: Connection,
     draft: Connection,
+    installed: Option<Connection>,
     connection_error: Option<String>,
     connection_probe: Option<Connection>,
     persist: bool,
     page: Page,
-    search: String,
+    container_search: String,
+    image_search: String,
     selected: Option<String>,
     dialog: Option<Dialog>,
     form_pending: bool,
+    form_in_background: bool,
     form_error: Option<String>,
+    return_to_run: Option<Dialog>,
     operation_page: Option<Page>,
     compose: compose::ComposeForm,
+    recent_compose: Vec<RecentCompose>,
+    confirm_exit: bool,
+    allow_exit: bool,
 }
 
 impl Desktop {
@@ -78,32 +94,54 @@ impl Desktop {
             .and_then(|storage| eframe::get_value(storage, PROFILE_KEY));
         let connection = profile
             .or_else(|| stored.filter(|saved| *saved != Connection::default()))
-            .or(installed)
+            .or_else(|| installed.clone())
             .unwrap_or_default();
+        let recent_compose: Vec<RecentCompose> = if persist {
+            context
+                .storage
+                .and_then(|storage| eframe::get_value(storage, RECENT_COMPOSE_KEY))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut compose = compose::ComposeForm::default();
+        compose.restore(
+            recent_compose
+                .iter()
+                .find(|recent| recent.profile == connection)
+                .map(|recent| &recent.project),
+        );
         let mut dashboard = Dashboard::new(connect(connection.clone()));
         dashboard.refresh();
         Self {
             dashboard,
             connect,
             draft: connection.clone(),
+            installed,
             connection,
             connection_error: None,
             connection_probe: None,
             persist,
             page: Page::Containers,
-            search: String::new(),
+            container_search: String::new(),
+            image_search: String::new(),
             selected: None,
             dialog: None,
             form_pending: false,
+            form_in_background: false,
             form_error: None,
+            return_to_run: None,
             operation_page: None,
-            compose: compose::ComposeForm::default(),
+            compose,
+            recent_compose,
+            confirm_exit: false,
+            allow_exit: false,
         }
     }
 
     fn navigate(&mut self, page: Page) {
-        if self.page != page {
-            self.search.clear();
+        if self.page == Page::Compose && page != self.page {
+            self.compose.cancel_removal();
         }
         self.page = page;
     }
@@ -118,21 +156,28 @@ impl Desktop {
         }
         self.connection_error = None;
         let candidate = self.draft.clone();
-        self.dashboard
-            .probe_connection((self.connect)(candidate.clone()));
+        self.dashboard.probe_connection(
+            (self.connect)(candidate.clone()),
+            connection::description(&candidate),
+        );
         self.connection_probe = Some(candidate);
     }
 
     fn poll_jobs(&mut self) {
         self.dashboard.poll();
-        if self.dashboard.busy().is_some() {
+        if self.dashboard.primary_busy() {
             return;
         }
         if let Some(candidate) = self.connection_probe.take() {
             match self.dashboard.connection_result.take() {
                 Some(Ok(())) => {
                     if self.connection != candidate {
-                        self.compose = compose::ComposeForm::default();
+                        self.compose.restore(
+                            self.recent_compose
+                                .iter()
+                                .find(|recent| recent.profile == candidate)
+                                .map(|recent| &recent.project),
+                        );
                     }
                     self.connection = candidate;
                     self.selected = None;
@@ -148,12 +193,13 @@ impl Desktop {
             self.form_pending = false;
             match self.dashboard.form_result.take() {
                 Some(Ok(())) => {
-                    if let Some(Dialog::Run { .. }) = self.dialog {
+                    if matches!(self.dialog, Some(Dialog::Run { .. })) && !self.form_in_background {
                         self.operation_page = Some(Page::Containers);
                         self.navigate(Page::Containers);
-                        self.search.clear();
+                        self.container_search.clear();
                     }
-                    self.dialog = None;
+                    self.dialog = self.return_to_run.take();
+                    self.form_in_background = false;
                 }
                 Some(Err(error)) => self.form_error = Some(error),
                 None => self.form_error = self.dashboard.operation_error.take(),
@@ -168,6 +214,46 @@ impl Desktop {
             "Default WSL distro"
         } else {
             &self.connection.distro
+        }
+    }
+
+    fn start_compose(&mut self, project: ComposeProject, operation: ComposeOperation) {
+        self.recent_compose
+            .retain(|recent| recent.profile != self.connection);
+        self.recent_compose.insert(
+            0,
+            RecentCompose {
+                profile: self.connection.clone(),
+                project: project.clone().unconfirmed(),
+            },
+        );
+        self.recent_compose.truncate(12);
+        self.dashboard.compose(project, operation);
+    }
+
+    fn can_refresh_page(&self) -> bool {
+        match self.page {
+            Page::Connection => false,
+            Page::Compose => {
+                self.dashboard.online
+                    && self.dashboard.busy().is_none()
+                    && self.compose.project().is_some()
+                    && !self.compose.removal_pending()
+            }
+            _ => self.dashboard.can_refresh(),
+        }
+    }
+
+    fn refresh_page(&mut self) {
+        if !self.can_refresh_page() {
+            return;
+        }
+        if self.page == Page::Compose {
+            if let Some(project) = self.compose.project() {
+                self.start_compose(project, ComposeOperation::Status);
+            }
+        } else {
+            self.dashboard.refresh();
         }
     }
 
@@ -190,8 +276,13 @@ impl Desktop {
                 _ => None,
             });
         let resource_ready = ready && list_error.is_none();
-        match chrome::heading(ui, self.page, resource_ready, busy) {
-            Some(HeaderEvent::Refresh) => self.dashboard.refresh(),
+        match chrome::heading(
+            ui,
+            self.page,
+            resource_ready && self.dialog.is_none(),
+            self.can_refresh_page(),
+        ) {
+            Some(HeaderEvent::Refresh) => self.refresh_page(),
             Some(HeaderEvent::Primary) if self.page == Page::Images => {
                 self.dialog = Some(Dialog::Pull(String::new()));
             }
@@ -209,34 +300,90 @@ impl Desktop {
             .operation_error
             .as_deref()
             .filter(|_| self.operation_page == Some(self.page));
-        chrome::feedback(ui, self.dashboard.busy(), notice, operation_error);
-        chrome::feedback(ui, None, None, engine_error);
+        let details = self.dashboard.job_details();
+        let job_label = self.dashboard.busy().map(|operation| {
+            if let Some((subject, elapsed, _)) = &details {
+                format!("{operation} · {subject} · {}s", elapsed.as_secs())
+            } else {
+                operation.into()
+            }
+        });
+        chrome::feedback(ui, job_label.as_deref(), notice, operation_error);
+        if let Some((_, _, Some(line))) = &details {
+            ui.add(egui::Label::new(RichText::new(line).color(MUTED)).truncate())
+                .on_hover_text(line);
+        }
+        if let Some(error) = engine_error {
+            card().show(ui, |ui| connection::diagnosis(ui, error));
+        }
         chrome::feedback(ui, None, None, list_error.as_deref());
         if notice.is_some() && (engine_error.is_some() || list_error.is_some()) {
             ui.label("The operation completed, but this list could not be refreshed. Try Refresh.");
         }
+        if self.form_in_background && self.dialog.is_some() {
+            let label = if self.form_pending {
+                "View running operation"
+            } else {
+                "Review failed operation"
+            };
+            if let Some(error) = &self.form_error {
+                chrome::feedback(ui, None, None, Some(error));
+            }
+            if ui.button(label).clicked() {
+                self.form_in_background = false;
+            }
+        }
         if self.page == Page::Connection {
-            if connection::form(ui, &mut self.draft, busy, &mut self.connection_error) {
+            connection::active_profile(ui, &self.connection, self.installed.as_ref());
+            if let Some(snapshot) = &self.dashboard.snapshot
+                && self.dashboard.online
+                && !snapshot.engine_name.is_empty()
+            {
+                ui.small(format!(
+                    "Engine: {} {}",
+                    snapshot.engine_name, snapshot.version
+                ));
+            }
+            if connection::form(
+                ui,
+                &self.connection,
+                self.installed.as_ref(),
+                &mut self.draft,
+                busy,
+                &mut self.connection_error,
+            ) {
                 self.apply_connection();
             }
             return;
         }
         if self.page == Page::Compose {
+            let project = self.compose.project();
+            let outputs = project.as_ref().and_then(|project| {
+                self.dashboard
+                    .compose_outputs(project)
+                    .map(|outputs| (project, outputs))
+            });
+            let target = connection::description(&self.connection);
+            let rdockerd_active = self
+                .dashboard
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.engine_name.eq_ignore_ascii_case("rdocker"));
             if let Some((project, operation)) =
                 self.compose
-                    .show(ui, ready, self.dashboard.compose_output.as_ref())
+                    .show(ui, ready, rdockerd_active, &target, outputs)
             {
-                self.dashboard.compose(project, operation);
+                self.start_compose(project, operation);
             }
             if !self.dashboard.online && !busy {
                 self.connect_prompt(ui);
             }
             return;
         }
+        if !self.dashboard.online && !busy {
+            self.connect_prompt(ui);
+        }
         let Some(snapshot) = &self.dashboard.snapshot else {
-            if !busy {
-                self.connect_prompt(ui);
-            }
             return;
         };
         if !self.dashboard.online {
@@ -255,28 +402,51 @@ impl Desktop {
                 ui.label(RichText::new("Showing the last successful inventory.").color(MUTED));
             }
         }
+        let updated_at = match self.page {
+            Page::Containers => self.dashboard.containers_updated_at,
+            Page::Images => self.dashboard.images_updated_at,
+            _ => None,
+        };
+        if let Some(time) = updated_at {
+            ui.label(
+                RichText::new(format!("Last refreshed {}", elapsed_label(time)))
+                    .small()
+                    .color(MUTED),
+            );
+        }
         let next = if self.page == Page::Containers {
             containers::page(
                 ui,
                 &snapshot.containers,
-                &mut self.search,
+                &mut self.container_search,
                 &mut self.selected,
                 self.dashboard.logs.as_ref(),
+                self.dashboard.logs_read_at,
                 resource_ready,
             )
         } else {
-            images::page(ui, &snapshot.images, &mut self.search, resource_ready)
+            images::page(ui, &snapshot.images, &mut self.image_search, resource_ready)
         };
         if let Some(next) = next {
             match next {
-                ResourceEvent::Run(image) => self.dialog = Some(Dialog::run(image)),
+                ResourceEvent::Run(image) => {
+                    if self.dialog.is_none() {
+                        self.dialog = Some(Dialog::run(image));
+                    } else if !self.form_pending {
+                        self.form_in_background = false;
+                    }
+                }
                 ResourceEvent::Apply(action) => {
                     self.operation_page = Some(self.page);
                     self.dashboard.perform(action);
                 }
                 ResourceEvent::ReadLogs(id) => self.dashboard.read_logs(id),
-                ResourceEvent::ConfirmRemoval { name, action } => {
-                    self.dialog = Some(Dialog::Remove { name, action })
+                ResourceEvent::ConfirmRemoval { name, id, action } => {
+                    if self.dialog.is_none() {
+                        self.dialog = Some(Dialog::Remove { name, id, action });
+                    } else if !self.form_pending {
+                        self.form_in_background = false;
+                    }
                 }
             }
         }
@@ -286,20 +456,80 @@ impl Desktop {
         card().show(ui, |ui| {
             ui.label(RichText::new("Connect to an engine").size(20.0).strong());
             ui.label("Check the connection settings and make sure the selected engine is running.");
-            if ui.button("Open connection settings").clicked() {
-                self.navigate(Page::Connection);
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        self.dashboard.can_refresh(),
+                        egui::Button::new("Retry connection"),
+                    )
+                    .clicked()
+                {
+                    self.dashboard.refresh();
+                }
+                if ui.button("Open connection settings").clicked() {
+                    self.navigate(Page::Connection);
+                }
+            });
         });
+    }
+
+    fn exit_needs_confirmation(&self) -> bool {
+        let Some(installed) = &self.installed else {
+            return false;
+        };
+        cfg!(windows)
+            && (self.connection != *installed
+                || !self.dashboard.online
+                || self.dashboard.snapshot.as_ref().is_none_or(|snapshot| {
+                    snapshot.containers_error.is_some()
+                        || snapshot.containers.iter().any(|container| {
+                            matches!(
+                                container.state.as_str(),
+                                "running" | "paused" | "restarting"
+                            )
+                        })
+                }))
+    }
+
+    fn confirm_exit(&mut self, ctx: &egui::Context) {
+        if !self.allow_exit
+            && ctx.input(|input| input.viewport().close_requested())
+            && (self.exit_needs_confirmation() || self.dashboard.primary_busy())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_exit = true;
+        }
+        if !self.confirm_exit {
+            return;
+        }
+        let dialog = egui::Modal::new(egui::Id::unique("exit_confirmation")).frame(card()).show(ctx, |ui| {
+            ui.heading("Close rdocker Desktop?");
+            if self.exit_needs_confirmation() {
+                ui.label("Closing Desktop releases the managed WSL session. Containers may stop when WSL shuts down.");
+            }
+            if self.dashboard.primary_busy() {
+                ui.label("An engine operation is running. Its result may be unknown after closing.");
+            }
+            ui.horizontal(|ui| (ui.button("Keep Desktop open").clicked(), ui.button("Close Desktop").clicked())).inner
+        });
+        let (keep_open, exit) = dialog.inner;
+        if exit {
+            self.allow_exit = true;
+            self.confirm_exit = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if keep_open || dialog.should_close() {
+            self.confirm_exit = false;
+        }
     }
 
     fn render(&mut self, ui: &mut Ui) {
         self.poll_jobs();
         if self.page != Page::Connection
-            && self.dialog.is_none()
-            && self.dashboard.busy().is_none()
+            && (self.dialog.is_none() || self.form_in_background)
+            && !self.confirm_exit
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F5))
         {
-            self.dashboard.refresh();
+            self.refresh_page();
         }
         let version = self
             .dashboard
@@ -333,8 +563,27 @@ impl Desktop {
                     .show(ui, |ui| self.page(ui));
             });
         let ctx = ui.ctx();
-        if let Some(dialog) = self.dialog.take() {
-            match dialog.show(ctx, self.form_pending, self.form_error.as_deref()) {
+        if !self.form_in_background
+            && let Some(dialog) = self.dialog.take()
+        {
+            let images = self
+                .dashboard
+                .snapshot
+                .as_ref()
+                .map_or(&[][..], |snapshot| snapshot.images.as_slice());
+            let progress = self.dashboard.job_details().and_then(|(_, _, line)| line);
+            let environment = DialogEnvironment {
+                images,
+                connection: &self.connection,
+                target_label: self.target_label(),
+                progress: progress.as_deref(),
+            };
+            match dialog.show(
+                ctx,
+                self.form_pending,
+                self.form_error.as_deref(),
+                environment,
+            ) {
                 DialogResult::Open(dialog) => self.dialog = Some(dialog),
                 DialogResult::Submitted(action, draft) => {
                     self.operation_page = Some(self.page);
@@ -343,9 +592,26 @@ impl Desktop {
                     self.dialog = draft;
                     self.dashboard.perform(action);
                 }
-                DialogResult::Closed => self.form_error = None,
+                DialogResult::OpenPull(draft) => {
+                    self.form_error = None;
+                    self.return_to_run = Some(draft);
+                    self.dialog = Some(Dialog::Pull(String::new()));
+                }
+                DialogResult::OpenCompose => {
+                    self.form_error = None;
+                    self.navigate(Page::Compose);
+                }
+                DialogResult::Background(dialog) => {
+                    self.dialog = Some(dialog);
+                    self.form_in_background = true;
+                }
+                DialogResult::Closed => {
+                    self.form_error = None;
+                    self.dialog = self.return_to_run.take();
+                }
             }
         }
+        self.confirm_exit(ctx);
         if self.dashboard.busy().is_some() {
             ctx.request_repaint_after(Duration::from_millis(75));
         }
@@ -360,6 +626,7 @@ impl eframe::App for Desktop {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.persist {
             eframe::set_value(storage, PROFILE_KEY, &self.connection);
+            eframe::set_value(storage, RECENT_COMPOSE_KEY, &self.recent_compose);
         }
     }
 }
@@ -404,12 +671,14 @@ mod tests {
                     names: "desktop-probe".into(),
                     image: "alpine".into(),
                     state: "running".into(),
+                    ..Container::default()
                 },
                 Container {
                     id: "cafe".into(),
                     names: "web-worker".into(),
                     image: "nginx".into(),
                     state: "exited".into(),
+                    ..Container::default()
                 },
             ],
             images: vec![Image {
@@ -417,6 +686,7 @@ mod tests {
                 tag: "latest".into(),
                 digest: "<none>".into(),
                 size: "8MB".into(),
+                ..Image::default()
             }],
             ..Snapshot::default()
         });
@@ -425,17 +695,32 @@ mod tests {
             connect: |_| Arc::new(TestEngine),
             connection: profile.clone(),
             draft: profile,
+            installed: None,
             connection_error: None,
             connection_probe: None,
             persist: false,
             page,
-            search: search.into(),
+            container_search: if page == Page::Containers {
+                search.into()
+            } else {
+                String::new()
+            },
+            image_search: if page == Page::Images {
+                search.into()
+            } else {
+                String::new()
+            },
             selected: None,
             dialog: None,
             form_pending: false,
+            form_in_background: false,
             form_error: None,
+            return_to_run: None,
             operation_page: None,
             compose: compose::ComposeForm::default(),
+            recent_compose: Vec::new(),
+            confirm_exit: false,
+            allow_exit: false,
         }
     }
 
@@ -502,6 +787,101 @@ mod tests {
         })
     }
 
+    #[test]
+    fn each_resource_page_remembers_its_filter() {
+        let mut app = seeded_desktop(Page::Containers, "nginx");
+        app.navigate(Page::Images);
+        app.image_search = "alpine".into();
+        app.navigate(Page::Containers);
+        assert_eq!(app.container_search, "nginx");
+        app.navigate(Page::Images);
+        assert_eq!(app.image_search, "alpine");
+    }
+
+    #[test]
+    fn background_pull_error_keeps_the_draft_on_another_page() {
+        let mut app = seeded_desktop(Page::Images, "");
+        let ctx = egui::Context::default();
+        app.dialog = Some(Dialog::Pull("alpine:3".into()));
+        app.form_pending = true;
+        app.form_in_background = true;
+        app.dashboard.perform(Action::Pull("alpine:3".into()));
+        app.navigate(Page::Containers);
+
+        settle(&mut app, &ctx);
+
+        assert!(app.page == Page::Containers);
+        assert!(app.form_in_background && !app.form_pending);
+        assert_eq!(app.form_error.as_deref(), Some("test action failed"));
+        assert!(matches!(app.dialog, Some(Dialog::Pull(ref image)) if image == "alpine:3"));
+    }
+
+    #[test]
+    fn dirty_pull_survives_a_backdrop_click_and_accepts_enter_from_the_input() {
+        let mut app = seeded_desktop(Page::Images, "");
+        let ctx = egui::Context::default();
+        app.dialog = Some(Dialog::Pull(String::new()));
+        render_frame(&mut app, &ctx, 1150.0, vec![]);
+        render_frame(
+            &mut app,
+            &ctx,
+            1150.0,
+            vec![egui::Event::Text("alpine:3".into())],
+        );
+        click(&mut app, &ctx, egui::pos2(10.0, 464.0));
+        assert!(matches!(app.dialog, Some(Dialog::Pull(ref image)) if image == "alpine:3"));
+
+        let output = render_frame(&mut app, &ctx, 1150.0, vec![]);
+        let reference = painted_text(&output, "alpine:3").unwrap();
+        click(&mut app, &ctx, reference);
+        render_frame(
+            &mut app,
+            &ctx,
+            1150.0,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        settle(&mut app, &ctx);
+        assert_eq!(app.form_error.as_deref(), Some("test action failed"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_with_managed_containers_prompts_before_releasing_wsl() {
+        let mut app = seeded_desktop(Page::Containers, "");
+        assert!(!app.exit_needs_confirmation());
+
+        app.installed = Some(app.connection.clone());
+        assert!(app.exit_needs_confirmation());
+
+        app.dashboard.snapshot.as_mut().unwrap().containers[0].state = "exited".into();
+        assert!(!app.exit_needs_confirmation());
+
+        app.dashboard.online = false;
+        assert!(app.exit_needs_confirmation());
+    }
+
+    #[test]
+    fn compose_refresh_checks_the_selected_project_instead_of_inventory() {
+        let mut app = seeded_desktop(Page::Compose, "");
+        let project = ComposeProject::new("/qa/compose.yaml", "fixture").unwrap();
+        app.compose.restore(Some(&project));
+        app.refresh_page();
+        let context = egui::Context::default();
+        settle(&mut app, &context);
+        assert!(app.dashboard.online);
+        let output = app.dashboard.compose_outputs(&project).unwrap();
+        assert_eq!(
+            output.status.as_ref().unwrap().operation,
+            ComposeOperation::Status
+        );
+    }
+
     fn settle(app: &mut Desktop, ctx: &egui::Context) -> egui::FullOutput {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
@@ -554,7 +934,7 @@ mod tests {
             (Dialog::Pull("alpine:3".into()), "Pull"),
             (
                 Dialog::Run {
-                    image: "alpine:3".into(),
+                    image: "alpine:latest".into(),
                     name: "test-name".into(),
                     command: "echo ready".into(),
                 },
@@ -590,7 +970,7 @@ mod tests {
                 }) => {
                     assert_eq!(
                         (image.as_str(), name.as_str(), command.as_str()),
-                        ("alpine:3", "test-name", "echo ready")
+                        ("alpine:latest", "test-name", "echo ready")
                     );
                 }
                 _ => panic!("failed {button} discarded the dialog"),
@@ -647,6 +1027,7 @@ mod tests {
                 names: format!("worker-{idx}"),
                 image: "alpine".into(),
                 state: "running".into(),
+                ..Container::default()
             });
         }
         let output = render_frame(&mut app, &ctx, 800.0, vec![]);
@@ -716,9 +1097,9 @@ mod tests {
             for label in [
                 "Compose file",
                 "Project name (optional)",
-                "Build & start",
+                "Build and start",
                 "View logs",
-                "Down",
+                "Preview removal",
             ] {
                 assert!(
                     labels.iter().any(|value| value == label),

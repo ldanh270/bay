@@ -94,17 +94,18 @@ Chạy lại `up` với cấu hình cũ giữ nguyên container đang chạy. Kh
 
 ## Desktop
 
-Desktop có các trang **Containers**, **Images**, **Compose** và **Connection**. Chọn container để xem trạng thái, start, stop, restart hoặc đọc log. Container đã dừng có thể được xóa sau xác nhận. Trang Images cho phép pull, chạy image đã lưu hoặc xóa reference sau xác nhận. Nút **Run** tạo container detached với `--network none` và chạy shell command tùy chọn qua `/bin/sh` trong image. **Refresh** hoặc F5 cập nhật danh sách.
+Desktop có các trang **Containers**, **Images**, **Compose** và **Connection**. Chọn container để xem trạng thái và thông tin engine cung cấp, Start, Stop, Restart hoặc **Read logs**. Có thể tìm, xuống dòng và sao chép nội dung log đã đọc. Container đã dừng có thể được xóa sau xác nhận. Trang Images cho phép pull, chạy image đã lưu hoặc xóa reference sau xác nhận. Nút **Run container** cho chọn image cục bộ và tạo container detached với `--network none`. Shell command tùy chọn thay entrypoint bằng `/bin/sh` trong image. Dùng Compose khi cần mạng hoặc port. **Refresh** hoặc F5 cập nhật danh sách, cạnh thời điểm đọc thành công gần nhất.
 
 Để dùng Compose trong desktop:
 
 1. Trong **Connection**, chọn distro và user có quyền dùng socket. Nhập đường dẫn socket Linux của engine vào **Unix socket** rồi chọn **Apply and connect**.
-2. Trong **Compose**, nhập đường dẫn tuyệt đối tới `compose.yaml` trên Linux hoặc WSL. Trên Windows có thể dùng `/mnt/c/.../compose.yaml` khi WSL mount ổ C. Để trống tên project nếu muốn Compose tự chọn.
-3. Chọn **Up** hoặc **Build & start**. Compose đọc `.env` và các đường dẫn tương đối từ thư mục của file. **Status**, **View logs**, **Stop**, **Restart** và **Down** áp dụng cho cùng file và tên project. **View logs** đọc một snapshot. Để theo dõi trực tiếp, dùng `rdocker compose logs --follow` trong terminal.
+2. Trong **Compose**, chọn **Browse Windows files** trên Windows hoặc nhập đường dẫn tuyệt đối tới `compose.yaml`. Với cách mount ổ Windows mặc định của WSL, app chuyển `C:\project\compose.yaml` thành `/mnt/c/project/compose.yaml`. Nếu distro dùng điểm mount khác, nhập đường dẫn Linux tương ứng. File gần nhất được nhớ theo profile kết nối. Để trống tên project nếu muốn Compose tự chọn.
+3. Chọn **Check project** để xem tên dự án và trạng thái service, rồi chọn **Start services** hoặc **Build and start**. Compose đọc `.env` và các đường dẫn tương đối từ thư mục của file. **Refresh project** hoặc F5 cập nhật trạng thái project. **View logs** đọc một snapshot. Để theo dõi trực tiếp, dùng `rdocker compose logs --follow` trong terminal.
+4. Chọn **Preview removal** để kiểm tra tên project và container trước khi xác nhận gỡ. Thao tác gỡ xóa container và mạng dự án, giữ các volume có tên.
 
 Mỗi socket trỏ tới một engine và kho tài nguyên riêng. Chuyển socket trong **Connection** cũng chuyển danh sách container và image đang hiển thị.
 
-Nếu kết nối bị lỗi sau khi đã tải danh sách, màn hình giữ dữ liệu lần đọc thành công gần nhất và hiển thị lỗi. Sau khi sửa cấu hình, chọn **Apply and connect** để đọc lại.
+Nếu lỗi xảy ra sau khi đã tải danh sách, màn hình giữ dữ liệu lần đọc thành công gần nhất và hiển thị lỗi. Trong **Connection**, **Active profile** cho biết đích đang dùng. **Apply and connect** thử đích mới trước khi đổi profile. **Use setup defaults** điền lại cấu hình bộ cài để người dùng kiểm tra trước khi áp dụng.
 
 ## Phạm vi hỗ trợ
 

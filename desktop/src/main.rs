@@ -24,6 +24,20 @@ fn installed_profile(executable: &Path) -> Option<Connection> {
     Some(profile)
 }
 
+fn managed_profile() -> Option<Connection> {
+    let beside_executable = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(installed_profile);
+    beside_executable.or_else(|| {
+        if !cfg!(windows) {
+            return None;
+        }
+        let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        installed_profile(&local.join("Programs/rdocker Desktop/rdocker-desktop.exe"))
+    })
+}
+
 fn main() -> eframe::Result {
     let connection = match std::env::var("RDOCKER_DESKTOP_CONNECTION") {
         Ok(json) => Some(
@@ -34,10 +48,7 @@ fn main() -> eframe::Result {
         ),
         Err(_) => None,
     };
-    let installed = std::env::current_exe()
-        .ok()
-        .as_deref()
-        .and_then(installed_profile);
+    let installed = managed_profile();
     #[cfg(windows)]
     let _managed_session = installed
         .as_ref()

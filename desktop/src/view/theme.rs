@@ -70,13 +70,42 @@ pub(super) fn cell(ui: &mut Ui, text: &str) {
     ui.add(Label::new(text).truncate()).on_hover_text(text);
 }
 
+/// Copies an exact identifier independently of the available label width.
+pub(super) fn copy_button(ui: &mut Ui, label: &str, value: &str) {
+    if ui.small_button(label).on_hover_text(value).clicked() {
+        ui.ctx().copy_text(value.to_owned());
+    }
+}
+
+/// A read-only identifier that can be focused, selected and copied with the keyboard.
+pub(super) fn identifier(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        let label = ui.label(RichText::new(label).color(MUTED));
+        copy_button(ui, "Copy", value);
+        let mut value = value;
+        ui.add(
+            TextEdit::singleline(&mut value)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(ui.available_width())
+                .clip_text(true),
+        )
+        .labelled_by(label.id)
+        .on_hover_text(value);
+    });
+}
+
 /// Keeps labels attached to their inputs for keyboard and screen-reader users.
-pub(super) fn field(ui: &mut Ui, label: &str, value: &mut String, placeholder: &str) {
+pub(super) fn field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    placeholder: &str,
+) -> egui::Response {
     let label = ui.label(RichText::new(label).strong());
     ui.add(
         TextEdit::singleline(value)
             .desired_width(ui.available_width().min(440.0))
             .hint_text(placeholder),
     )
-    .labelled_by(label.id);
+    .labelled_by(label.id)
 }

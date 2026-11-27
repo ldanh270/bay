@@ -2,7 +2,7 @@
 
 use super::theme::MUTED;
 use crate::engine::Action;
-use eframe::egui::{Align, Layout, RichText, TextEdit, Ui};
+use eframe::egui::{Align, Key, Layout, RichText, TextEdit, Ui};
 use egui_extras::TableBuilder;
 
 pub(super) const ROW_HEIGHT: f32 = 36.0;
@@ -12,7 +12,11 @@ pub(super) enum ResourceEvent {
     Run(String),
     Apply(Action),
     ReadLogs(String),
-    ConfirmRemoval { name: String, action: Action },
+    ConfirmRemoval {
+        name: String,
+        id: String,
+        action: Action,
+    },
 }
 
 pub(super) fn table<'a>(ui: &'a mut Ui, id: &str, height: f32) -> TableBuilder<'a> {
@@ -35,21 +39,28 @@ pub(super) fn header(row: &mut egui_extras::TableRow<'_, '_>, labels: [&str; 3])
     }
 }
 
-pub(super) fn toolbar(ui: &mut Ui, summary: &str, search: &mut String, hint: &str) {
+pub(super) fn toolbar(ui: &mut Ui, summary: &str, search: &mut String, hint: &str) -> bool {
     ui.horizontal(|ui| {
         ui.label(RichText::new(summary).strong().color(MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let filter = ui.add(
                 TextEdit::singleline(search)
-                    .desired_width(245.0)
+                    .desired_width(220.0)
                     .hint_text(hint),
             );
             if !search.is_empty() && ui.small_button("Clear").clicked() {
                 search.clear();
                 filter.request_focus();
+                ui.ctx().request_repaint();
             }
-        });
-    });
+            if filter.changed() {
+                ui.ctx().request_repaint();
+            }
+            filter.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
+        })
+        .inner
+    })
+    .inner
 }
 
 pub(super) fn empty(ui: &mut Ui, empty_inventory: bool, title: &str, action: &str) {
