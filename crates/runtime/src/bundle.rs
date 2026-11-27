@@ -1,6 +1,84 @@
 use crate::Process;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{fs, fs::OpenOptions, io, path::Path};
+
+pub struct BindMount {
+    source: String,
+    destination: String,
+    read_only: bool,
+}
+
+impl BindMount {
+    pub fn new(source: &str, destination: &str, read_only: bool) -> io::Result<Self> {
+        if !Path::new(source).is_absolute() || source.contains('\0') {
+            return Err(invalid_mount("bind source must be an absolute host path"));
+        }
+        if !destination.starts_with('/')
+            || destination.contains('\0')
+            || destination
+                .split('/')
+                .any(|part| matches!(part, "." | ".."))
+        {
+            return Err(invalid_mount(
+                "bind target must be absolute without dot segments",
+            ));
+        }
+        let parts: Vec<_> = destination
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts
+            .first()
+            .is_none_or(|part| matches!(*part, "proc" | "sys" | "dev"))
+        {
+            return Err(invalid_mount(
+                "bind target overlaps a protected runtime mount",
+            ));
+        }
+        Ok(Self {
+            source: source.into(),
+            destination: format!("/{}", parts.join("/")),
+            read_only,
+        })
+    }
+
+    pub fn destination(&self) -> &str {
+        &self.destination
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn check_source(&self) -> io::Result<()> {
+        let metadata = fs::metadata(&self.source).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                invalid_mount(format!("bind source {:?} does not exist", self.source))
+            } else {
+                error
+            }
+        })?;
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(invalid_mount(
+                "bind source must be a directory or regular file",
+            ));
+        }
+        Ok(())
+    }
+
+    fn oci(&self) -> Value {
+        json!({"destination": self.destination, "type": "bind", "source": self.source,
+            "options": ["rbind", "rprivate", if self.read_only { "ro" } else { "rw" }]})
+    }
+}
+
+fn invalid_mount(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
 
 /// Write the OCI config in a private staging bundle for the single-UID profile.
 pub fn write_rootless(
@@ -9,6 +87,17 @@ pub fn write_rootless(
     uid: u32,
     gid: u32,
     read_only: bool,
+) -> io::Result<()> {
+    write_rootless_with_mounts(bundle, process, uid, gid, read_only, &[])
+}
+
+pub fn write_rootless_with_mounts(
+    bundle: &Path,
+    process: &Process,
+    uid: u32,
+    gid: u32,
+    read_only: bool,
+    bind_mounts: &[BindMount],
 ) -> io::Result<()> {
     if !matches!(process.user.as_str(), "" | "0" | "0:0") {
         return Err(io::Error::new(
@@ -23,7 +112,7 @@ pub fn write_rootless(
         ));
     }
 
-    let config = json!({
+    let mut config = json!({
         "ociVersion": "1.0.2",
         "root": { "path": "rootfs", "readonly": read_only },
         "hostname": "rdocker",
@@ -52,6 +141,9 @@ pub fn write_rootless(
             "readonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
         }
     });
+    if let Value::Array(mounts) = &mut config["mounts"] {
+        mounts.extend(bind_mounts.iter().map(BindMount::oci));
+    }
     let mut destination = OpenOptions::new()
         .write(true)
         .create_new(true)

@@ -67,6 +67,26 @@ test "$(cat "$directory/stderr")" = 'diagnostic'
 check_removed
 printf 'Run wait, stdout, stderr, and auto-removal OK\n'
 
+if [ "${RDOCKER_TEST_BIND:-0}" = 1 ]; then
+    mkdir "$directory/bind"
+    printf 'bind ready\n' > "$directory/bind/proof"
+    actual=$(timeout 25 "$client" run --rm --pull=never --network=none --cap-drop=ALL \
+        --mount "type=bind,src=$directory/bind,dst=/fixture,readonly" \
+        "$image" sh -c 'cat /fixture/proof; ! touch /fixture/blocked 2>/dev/null')
+    test "$actual" = 'bind ready'
+    test ! -e "$directory/bind/blocked"
+    timeout 25 "$client" run --rm --pull=never --network=none --cap-drop=ALL \
+        -v "$directory/bind:/fixture" "$image" sh -c 'printf "written\n" > /fixture/proof'
+    test "$(cat "$directory/bind/proof")" = written
+    active_id=$(timeout 25 "$client" create --pull=never --network=none --cap-drop=ALL \
+        --mount "type=bind,src=$directory/bind,dst=/fixture,readonly" "$image" true)
+    test "$("$client" inspect "$active_id" --format '{{ (index .Mounts 0).Destination }}:{{ (index .Mounts 0).RW }}')" = '/fixture:false'
+    "$client" rm "$active_id" >/dev/null
+    active_id=''
+    check_removed
+    printf 'Rootless read-only and writable bind mounts OK\n'
+fi
+
 if [ "${RDOCKER_TEST_STOP:-0}" = 1 ]; then
     check_stop() {
         expected=$1

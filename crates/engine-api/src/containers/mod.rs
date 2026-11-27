@@ -1,5 +1,6 @@
 mod exec;
 mod filters;
+mod mounts;
 mod names;
 mod runtime;
 mod stream;
@@ -111,6 +112,15 @@ async fn create(
     if let Err(error) = validate_profile(&config, options.platform.as_deref()) {
         return respond(error);
     }
+    let mounts = match mounts::binds(&config["HostConfig"]) {
+        Ok(mounts) => mounts,
+        Err(error) => return respond(invalid(error)),
+    };
+    for mount in &mounts {
+        if let Err(error) = mount.check_source() {
+            return respond(invalid(error.to_string()));
+        }
+    }
     let id = match random_id() {
         Ok(id) => id,
         Err(_) => return respond(internal("unable to generate container ID")),
@@ -139,7 +149,7 @@ async fn create(
             ));
         }
         let prepared = runtime
-            .prepare(&id, &state.blobs, &image, &process, read_only)
+            .prepare(&id, &state.blobs, &image, &process, read_only, &mounts)
             .map_err(|error| {
                 failure(
                     if error.kind() == io::ErrorKind::InvalidInput {
@@ -238,8 +248,6 @@ fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failur
         }
     }
     for field in [
-        "Binds",
-        "Mounts",
         "VolumesFrom",
         "Links",
         "CapAdd",
@@ -537,7 +545,7 @@ async fn list(State(state): State<EngineState>, Query(options): Query<ListOption
                 "ImageID": record.image, "Command": command(&config), "Created": record.created,
                 "Labels": config["Labels"], "State": state, "Status": state, "Ports": [],
                 "HostConfig": {"NetworkMode": config["HostConfig"]["NetworkMode"]},
-                "NetworkSettings": {"Networks": {}}, "Mounts": []}))
+                "NetworkSettings": {"Networks": {}}, "Mounts": mounts::inspect(&config)}))
         }).collect();
     Json(records).into_response()
 }
@@ -550,7 +558,7 @@ async fn inspect(State(state): State<EngineState>, Path(name): Path<String>) -> 
     let config = config(&record);
     let name = format!("/{}", record.name);
     Json(json!({"Id": record.id, "Name": name, "Image": record.image, "Config": config,
-        "HostConfig": config["HostConfig"], "NetworkSettings": {"Networks": {}, "Ports": {}}, "Mounts": [],
+        "HostConfig": config["HostConfig"], "NetworkSettings": {"Networks": {}, "Ports": {}}, "Mounts": mounts::inspect(&config),
         "State": {"Status": status(&record), "Running": record.status == "running",
             "ExitCode": record.exit_code.unwrap_or_default(), "Error": record.runtime_error.unwrap_or_default()}})).into_response()
 }

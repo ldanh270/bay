@@ -115,7 +115,8 @@ Nếu lỗi xảy ra sau khi đã tải danh sách, màn hình giữ dữ liệu
 | Pull, inspect, list, tag, rmi, save | Có trong profile hiện tại |
 | Run, attach, wait, logs, stop, kill, start, restart, rm | Có trong profile `--network none`, một UID/GID map |
 | Exec không tương tác | Runtime double đạt; Youki 0.8.0 rootless trên WSL 2 trả `EPERM` |
-| TTY, stdin tương tác, bridge, publish port, volumes | Chưa hoàn tất |
+| Bind mount cục bộ | Đã kiểm thử đọc/ghi và chỉ đọc trong profile rootless với source đã tồn tại |
+| TTY, stdin tương tác, bridge, publish port, named volume | Chưa hoàn tất |
 | Compose với `network_mode: none` | `up -d`, `--wait`, `--force-recreate`, `ps`, `logs`, `start`, `stop`, `restart`, `down` đã qua kiểm thử trong profile image-only |
 | Compose với bridge, volume, healthcheck, Dockerfile build và `logs --follow` | Dùng Docker Engine Linux qua socket được chọn. `rdockerd` hiện hỗ trợ profile ở dòng trên. |
 | Windows named pipe bridge | Chưa hoàn tất; desktop hiện gọi CLI Linux qua WSL |

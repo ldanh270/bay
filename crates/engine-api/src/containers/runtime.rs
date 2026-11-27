@@ -1,5 +1,8 @@
 use rdocker_images::{BlobStore, rootfs::apply_layer};
-use rdocker_runtime::{Process, bundle::write_rootless};
+use rdocker_runtime::{
+    Process,
+    bundle::{BindMount, write_rootless_with_mounts},
+};
 use rdocker_state::{ImageRecord, Store};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -64,6 +67,7 @@ impl Runtime {
         image: &ImageRecord,
         process: &Process,
         read_only: bool,
+        mounts: &[BindMount],
     ) -> io::Result<()> {
         #[derive(Deserialize)]
         struct Manifest {
@@ -87,7 +91,7 @@ impl Runtime {
         fs::File::create_new(bundle.join("stream"))?;
         // These syscalls take no arguments and read the caller's effective IDs.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        write_rootless(&bundle, process, uid, gid, read_only)
+        write_rootless_with_mounts(&bundle, process, uid, gid, read_only, mounts)
     }
 
     pub(super) fn start_monitor(&self, id: &str) -> io::Result<tokio::process::Child> {
