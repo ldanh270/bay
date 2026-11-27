@@ -9,10 +9,13 @@ services:
     volumes:
       - existing:/data
       - ./:/fixture:ro
+    env_file:
+      - config-service.env
     environment:
       EMPTY: ${RDOCKER_FIXTURE_EMPTY-fallback}
       DEFAULTED: ${RDOCKER_FIXTURE_EMPTY:-fallback}
       DOLLAR: $$VALUE
+      PRIORITY: service
 volumes:
   existing:
     external: true

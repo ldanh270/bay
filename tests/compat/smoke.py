@@ -53,8 +53,10 @@ def check_config(client, reference):
             check(set(model["services"]), {"primary", "tool"}, "profile and local include")
             service = model["services"]["primary"]
             check(service["environment"],
-                  {"EMPTY": "", "DEFAULTED": "fallback", "DOLLAR": "$$VALUE"},
+                  {"EMPTY": "", "DEFAULTED": "fallback", "DOLLAR": "$$VALUE",
+                   "FROM_FILE": "value", "PRIORITY": "service"},
                   "empty/default interpolation and escaped dollar")
+            check("env_file" in service, False, "resolved service environment file is omitted")
             check(service["ports"], [
                 {"mode": "ingress", "host_ip": "127.0.0.1", "target": 80,
                  "published": "18080", "protocol": "tcp"},
@@ -71,6 +73,16 @@ def check_config(client, reference):
     profiles = compose_args("rdocker-config", "config.yaml")
     check(invoke(client, *profiles, "config", "--profiles", env=env), "tools", "declared profiles")
     check(invoke(client, *profiles, "config", "--services", env=env), "primary", "default services")
+    overrides = compose_args("rdocker-config", "config.yaml", "config-override.yaml")
+    primary = json.loads(invoke(client, *overrides, "config", "--format", "json", env=env))["services"]["primary"]
+    check("volumes" in primary, False, "reset removes inherited volumes")
+    check(primary["ports"], [{"mode": "ingress", "target": 81, "published": "18081", "protocol": "tcp"}],
+          "override replaces inherited ports")
+    extends = compose_args("rdocker-config", "config-extends.yaml")
+    extended = json.loads(invoke(client, *extends, "config", "--format", "json", env=env))["services"]
+    check(set(extended), {"inherited"}, "extends does not import another project as services")
+    check(extended["inherited"]["labels"], {"test.rdocker.inherited": "true"}, "extends inherits labels")
+    check(extended["inherited"]["restart"], "unless-stopped", "service overrides an extended value")
     print("config OK (overrides, interpolation, build, profiles and include)")
 
 

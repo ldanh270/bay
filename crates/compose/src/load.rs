@@ -100,8 +100,12 @@ pub fn load_project(request: &LoadRequest) -> Result<Project, LoadError> {
     let mut model = Map::new();
     for file in files {
         let document = load_file(&file, &directory, &environment, &mut Vec::new())?;
-        merge(&mut model, document, false)?;
+        for path in document.replace {
+            remove_field(&mut model, &path);
+        }
+        merge(&mut model, document.fields, false)?;
     }
+    resolve_extends(&mut model, &directory, &environment)?;
     let configured_name = model.remove("name");
     let name = request
         .project_name
@@ -145,7 +149,7 @@ pub fn load_project(request: &LoadRequest) -> Result<Project, LoadError> {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
-    normalize::project(&mut model, &name, &profiles)?;
+    normalize::project(&mut model, &name, &profiles, &environment)?;
     Ok(Project {
         name,
         model,
@@ -210,17 +214,18 @@ fn find_files(request: &LoadRequest, environment: &Environment) -> Result<Vec<Pa
     Err("no Compose configuration file found".into())
 }
 
-fn read_env_file(
+pub(crate) fn read_env_file(
     path: &Path,
     environment: &mut Environment,
     precedence: &Environment,
     required: bool,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
-        Err(error) if !required && error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if !required && error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
+    let mut assigned = Vec::new();
     for (index, line) in content.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -269,8 +274,9 @@ fn read_env_file(
             }
         };
         environment.insert(key.into(), parsed);
+        assigned.push(key.into());
     }
-    Ok(())
+    Ok(assigned)
 }
 
 fn load_file(
@@ -278,7 +284,7 @@ fn load_file(
     base: &Path,
     environment: &Environment,
     stack: &mut Vec<PathBuf>,
-) -> Result<Map<String, Value>, String> {
+) -> Result<yaml::Document, String> {
     let identity = file
         .canonicalize()
         .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -293,9 +299,9 @@ fn load_file(
         fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let mut document = yaml::parse(&content, environment)
         .map_err(|error| format!("{}: {error}", file.display()))?;
-    normalize::file(&mut document, base, environment)
+    normalize::file(&mut document.fields, base, environment)
         .map_err(|error| format!("{}: {error}", file.display()))?;
-    if let Some(includes) = document.remove("include") {
+    if let Some(includes) = document.fields.remove("include") {
         let includes = includes.as_array().ok_or("include must be a list")?;
         for include in includes {
             let path = include
@@ -305,13 +311,107 @@ fn load_file(
             let base = file.parent().unwrap_or(base);
             let mut included_env = environment.clone();
             read_env_file(&base.join(".env"), &mut included_env, environment, false)?;
-            let mut included = load_file(&file, base, &included_env, stack)?;
+            let mut included = load_file(&file, base, &included_env, stack)?.fields;
             included.remove("name");
-            merge(&mut document, included, true)?;
+            merge(&mut document.fields, included, true)?;
         }
     }
     stack.pop();
     Ok(document)
+}
+
+fn remove_field(model: &mut Map<String, Value>, path: &[String]) {
+    if let Some((field, rest)) = path.split_first() {
+        if rest.is_empty() {
+            model.remove(field);
+        } else if let Some(child) = model.get_mut(field).and_then(Value::as_object_mut) {
+            remove_field(child, rest);
+        }
+    }
+}
+
+fn resolve_extends(
+    model: &mut Map<String, Value>,
+    base: &Path,
+    environment: &Environment,
+) -> Result<(), String> {
+    let Some(services) = model.get_mut("services").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    if services
+        .values()
+        .all(|service| service.get("extends").is_none())
+    {
+        return Ok(());
+    }
+    let original = services.clone();
+    for (name, service) in services.iter_mut() {
+        if service.get("extends").is_some() {
+            *service = Value::Object(resolve_service(
+                name,
+                &original,
+                None,
+                base,
+                environment,
+                &mut Vec::new(),
+            )?);
+        }
+    }
+    Ok(())
+}
+
+fn resolve_service(
+    name: &str,
+    services: &Map<String, Value>,
+    source: Option<&Path>,
+    base: &Path,
+    environment: &Environment,
+    ancestry: &mut Vec<(Option<PathBuf>, String)>,
+) -> Result<Map<String, Value>, String> {
+    let mut service = services
+        .get(name)
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| format!("extends refers to undefined service {name:?}"))?;
+    let Some(inheritance) = service.remove("extends") else {
+        return Ok(service);
+    };
+    let key = (source.map(Path::to_path_buf), name.to_owned());
+    if ancestry.len() >= 64 || ancestry.contains(&key) {
+        return Err(format!(
+            "services.{name}: circular or excessively nested extends"
+        ));
+    }
+    ancestry.push(key);
+    let parent = inheritance
+        .get("service")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("services.{name}: extends requires a service"))?;
+    let mut inherited = if let Some(path) = inheritance.get("file").and_then(Value::as_str) {
+        let path = Path::new(path);
+        let identity = path
+            .canonicalize()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let imported = load_file(path, base, environment, &mut Vec::new())?;
+        let external = imported
+            .fields
+            .get("services")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{}: extends requires a services mapping", path.display()))?;
+        resolve_service(
+            parent,
+            external,
+            Some(&identity),
+            base,
+            environment,
+            ancestry,
+        )?
+    } else {
+        resolve_service(parent, services, source, base, environment, ancestry)?
+    };
+    ancestry.pop();
+    merge(&mut inherited, service, false)?;
+    Ok(inherited)
 }
 
 fn merge(

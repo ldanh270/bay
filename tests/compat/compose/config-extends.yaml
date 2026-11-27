@@ -1,0 +1,6 @@
+services:
+  inherited:
+    extends:
+      file: config-base.yaml
+      service: template
+    restart: unless-stopped

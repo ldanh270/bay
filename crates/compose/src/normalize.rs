@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::interpolate::Environment;
-use crate::load::clean_path;
+use crate::load::{clean_path, read_env_file};
 
 type Object = Map<String, Value>;
 
@@ -38,9 +38,14 @@ fn service_file(
     base: &Path,
     environment: &Environment,
 ) -> Result<(), String> {
-    for field in ["extends", "env_file"] {
-        if service.contains_key(field) {
-            return Err(format!("{field} is not supported by native preview"));
+    if let Some(inheritance) = service.get_mut("extends") {
+        if let Some(name) = inheritance.as_str() {
+            *inheritance = json!({"service": name});
+        }
+        if let Some(path) = object_mut(inheritance, "extends")?.get_mut("file") {
+            let absolute =
+                clean_path(&base.join(path.as_str().ok_or("extends.file must be a string")?));
+            *path = Value::String(absolute.to_string_lossy().into_owned());
         }
     }
     for key in ["command", "entrypoint"] {
@@ -53,6 +58,27 @@ fn service_file(
     for field in ["environment", "labels"] {
         if let Some(value) = service.get_mut(field) {
             *value = Value::Object(key_values(value, field, environment)?);
+        }
+    }
+    if let Some(files) = service.get_mut("env_file") {
+        if files.is_string() {
+            *files = Value::Array(vec![std::mem::take(files)]);
+        }
+        for file in files
+            .as_array_mut()
+            .ok_or("env_file must be a path or list")?
+        {
+            if let Some(path) = file.as_str() {
+                *file = json!({"path": path});
+            }
+            let entry = object_mut(file, "env_file entry")?;
+            if entry.get("format").is_some() {
+                return Err("env_file.format is not supported by native preview".into());
+            }
+            let path = entry.get_mut("path").ok_or("env_file requires path")?;
+            let absolute =
+                clean_path(&base.join(path.as_str().ok_or("env_file.path must be a string")?));
+            *path = Value::String(absolute.to_string_lossy().into_owned());
         }
     }
     if let Some(build) = service.get_mut("build") {
@@ -253,7 +279,12 @@ fn field_value(key: &str, value: Option<&str>, field: &str, environment: &Enviro
     value.map_or(Value::Null, |value| Value::String(value.into()))
 }
 
-pub(crate) fn project(model: &mut Object, name: &str, profiles: &[&str]) -> Result<(), String> {
+pub(crate) fn project(
+    model: &mut Object,
+    name: &str,
+    profiles: &[&str],
+    environment: &Environment,
+) -> Result<(), String> {
     let services = model
         .get_mut("services")
         .ok_or("Compose file has no services")?;
@@ -276,6 +307,8 @@ pub(crate) fn project(model: &mut Object, name: &str, profiles: &[&str]) -> Resu
                 continue;
             }
         }
+        resolve_service_environment(service, environment)
+            .map_err(|error| format!("services.{name}: {error}"))?;
         for field in ["command", "entrypoint"] {
             service.entry(field).or_insert(Value::Null);
         }
@@ -357,6 +390,40 @@ pub(crate) fn project(model: &mut Object, name: &str, profiles: &[&str]) -> Resu
         }
     }
     model.insert("name".into(), json!(name));
+    Ok(())
+}
+
+fn resolve_service_environment(
+    service: &mut Object,
+    environment: &Environment,
+) -> Result<(), String> {
+    let Some(Value::Array(files)) = service.remove("env_file") else {
+        return Ok(());
+    };
+    let mut lookup = environment.clone();
+    let mut resolved = Map::new();
+    let precedence = Environment::new();
+    for file in files {
+        let path = file
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("env_file requires a path")?;
+        let required = file
+            .get("required")
+            .map_or(Some(true), Value::as_bool)
+            .ok_or("env_file.required must be a boolean")?;
+        for key in read_env_file(Path::new(path), &mut lookup, &precedence, required)? {
+            if let Some(value) = lookup.get(&key) {
+                resolved.insert(key, Value::String(value.clone()));
+            }
+        }
+    }
+    if let Some(Value::Object(overrides)) = service.remove("environment") {
+        resolved.extend(overrides);
+    }
+    if !resolved.is_empty() {
+        service.insert("environment".into(), Value::Object(resolved));
+    }
     Ok(())
 }
 

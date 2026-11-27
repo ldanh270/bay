@@ -1,0 +1,5 @@
+services:
+  primary:
+    volumes: !reset []
+    ports: !override
+      - "18081:81"
