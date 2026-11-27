@@ -3,7 +3,16 @@ include:
 services:
   primary:
     image: alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+    ports:
+      - "127.0.0.1:18080:80"
+      - "5353/udp"
+    volumes:
+      - existing:/data
+      - ./:/fixture:ro
     environment:
       EMPTY: ${RDOCKER_FIXTURE_EMPTY-fallback}
       DEFAULTED: ${RDOCKER_FIXTURE_EMPTY:-fallback}
       DOLLAR: $$VALUE
+volumes:
+  existing:
+    external: true

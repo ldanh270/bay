@@ -2,3 +2,6 @@
 name = "rdocker"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+rdocker-compose = { path = "../compose" }

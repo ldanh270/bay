@@ -51,12 +51,26 @@ def check_config(client, reference):
             check(model["services"]["artifact"]["build"]["network"], "none", "build network")
         else:
             check(set(model["services"]), {"primary", "tool"}, "profile and local include")
-            check(model["services"]["primary"]["environment"],
+            service = model["services"]["primary"]
+            check(service["environment"],
                   {"EMPTY": "", "DEFAULTED": "fallback", "DOLLAR": "$$VALUE"},
                   "empty/default interpolation and escaped dollar")
+            check(service["ports"], [
+                {"mode": "ingress", "host_ip": "127.0.0.1", "target": 80,
+                 "published": "18080", "protocol": "tcp"},
+                {"mode": "ingress", "target": 5353, "protocol": "udp"},
+            ], "short port syntax")
+            check(model["volumes"]["existing"], {"name": "existing", "external": True},
+                  "external volume keeps its unqualified name")
+            check(service["volumes"][1], {"type": "bind", "source": str(FIXTURES),
+                                          "target": "/fixture", "read_only": True, "bind": {}},
+                  "relative read-only bind mount")
         if reference:
             expected = json.loads(invoke(reference, *command, env=env))
             check(model, expected, f"normalized config for {name} matches reference")
+    profiles = compose_args("rdocker-config", "config.yaml")
+    check(invoke(client, *profiles, "config", "--profiles", env=env), "tools", "declared profiles")
+    check(invoke(client, *profiles, "config", "--services", env=env), "primary", "default services")
     print("config OK (overrides, interpolation, build, profiles and include)")
 
 

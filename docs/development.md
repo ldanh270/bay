@@ -41,6 +41,16 @@ Các cờ bổ sung của `run-unix.sh` gồm `RDOCKER_TEST_EXEC=1` để thử 
 
 ### Kiểm thử Compose với Docker Engine Linux
 
+Đường thử nghiệm Rust đọc cấu hình Compose ngay trên máy đang chạy CLI. Trong PowerShell, bật bằng `$env:RDOCKER_NATIVE_COMPOSE = '1'` và chạy `rdocker compose -f compose.yaml config --format json`. Có thể dùng `config --services` và `config --profiles`. Đường này hỗ trợ các fixture cục bộ trong bài kiểm thử bên dưới. Nó báo lỗi cho `extends`, `env_file`, tag YAML `!reset`/`!override` và include dạng dài. Các lệnh quản lý project và build tiếp tục dùng backend hiện tại.
+
+So sánh mô hình cấu hình với Docker Compose 5.5.1. Bài kiểm thử cấu hình chạy được khi Docker daemon đang tắt.
+
+```powershell
+cargo build --locked -p rdocker
+$env:RDOCKER_NATIVE_COMPOSE = '1'
+python tests/compat/smoke.py --level config --client target/debug/rdocker.exe --reference-client docker
+```
+
 Chạy trong Linux hoặc distro WSL kiểm thử với Docker Engine, Compose và Buildx. Dùng một daemon hoặc socket dành cho kiểm thử. Thay `RDOCKER_HOST` bằng socket cần kiểm tra và chạy từ root repo:
 
 ```sh

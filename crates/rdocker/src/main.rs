@@ -3,10 +3,23 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::Command;
 
+mod native_compose;
+
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args == [OsStr::new("--version")] || args == [OsStr::new("-v")] {
         println!("rdocker {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    if let Some(result) = native_compose::config(&args) {
+        match result {
+            Ok(config) => println!("{config}"),
+            Err(error) => {
+                eprintln!("rdocker: {error}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
