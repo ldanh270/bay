@@ -20,7 +20,9 @@ pub(super) fn table<'a>(ui: &'a mut Ui, id: &str, height: f32) -> TableBuilder<'
         .id_salt(id)
         .striped(true)
         .auto_shrink([false, true])
-        .min_scrolled_height(0.0)
+        // A table inside a height-fitting column may have no available height yet.
+        // Give it a viewport to lay out rows in, then let short inventories shrink.
+        .min_scrolled_height(height)
         .max_scroll_height(height)
         .cell_layout(Layout::left_to_right(Align::Center))
 }
@@ -37,13 +39,14 @@ pub(super) fn toolbar(ui: &mut Ui, summary: &str, search: &mut String, hint: &st
     ui.horizontal(|ui| {
         ui.label(RichText::new(summary).strong().color(MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(
+            let filter = ui.add(
                 TextEdit::singleline(search)
-                    .desired_width(215.0)
+                    .desired_width(245.0)
                     .hint_text(hint),
             );
             if !search.is_empty() && ui.small_button("Clear").clicked() {
                 search.clear();
+                filter.request_focus();
             }
         });
     });
@@ -51,12 +54,16 @@ pub(super) fn toolbar(ui: &mut Ui, summary: &str, search: &mut String, hint: &st
 
 pub(super) fn empty(ui: &mut Ui, empty_inventory: bool, title: &str, action: &str) {
     ui.add_space(8.0);
-    if empty_inventory {
-        ui.label(RichText::new(title).strong().size(17.0));
-        ui.label(RichText::new(action).color(MUTED));
+    let (title, action) = if empty_inventory {
+        (title, action)
     } else {
-        ui.label(RichText::new("No resources match this filter.").color(MUTED));
-    }
+        (
+            "No resources match this filter.",
+            "Try another search or clear the filter.",
+        )
+    };
+    ui.label(RichText::new(title).strong().size(17.0));
+    ui.label(RichText::new(action).color(MUTED));
     ui.add_space(8.0);
 }
 

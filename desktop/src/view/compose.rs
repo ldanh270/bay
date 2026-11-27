@@ -18,7 +18,7 @@ impl ComposeForm {
         &mut self,
         ui: &mut Ui,
         ready: bool,
-        output: Option<&(ComposeProject, String)>,
+        output: Option<&(ComposeProject, Result<String, String>)>,
     ) -> Option<(ComposeProject, ComposeOperation)> {
         use ComposeOperation as Op;
         let (project, action) = card()
@@ -27,7 +27,7 @@ impl ComposeForm {
                 field(ui, "Compose file", &mut self.file, "/path/to/compose.yaml");
                 if cfg!(windows) {
                     ui.label(
-                        RichText::new("Use a path inside the selected WSL distribution.")
+                        RichText::new(r"Use a path in the selected WSL distribution. C:\project\compose.yaml becomes /mnt/c/project/compose.yaml.")
                             .color(MUTED),
                     );
                 }
@@ -66,18 +66,26 @@ impl ComposeForm {
             })
             .inner;
 
-        if let (Some(project), Some((owner, text))) = (&project, output)
+        if let (Some(project), Some((owner, result))) = (&project, output)
             && project == owner
         {
             card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Compose output").strong());
-                if text.trim().is_empty() {
-                    ui.label("Command completed without output.");
-                } else {
-                    egui::ScrollArea::both().max_height(340.0).show(ui, |ui| {
-                        ui.monospace(text);
-                    });
+                match result {
+                    Err(error) => {
+                        ui.label(RichText::new("Compose command failed").strong());
+                        ui.colored_label(DANGER, error);
+                    }
+                    Ok(text) => {
+                        ui.label(RichText::new("Compose output").strong());
+                        if text.trim().is_empty() {
+                            ui.label("Command completed without output.");
+                        } else {
+                            egui::ScrollArea::both().max_height(340.0).show(ui, |ui| {
+                                ui.monospace(text);
+                            });
+                        }
+                    }
                 }
             });
         }

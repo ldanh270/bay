@@ -100,7 +100,8 @@ impl Image {
     }
 }
 
-/// A successful inventory read for one engine connection.
+/// Inventory from a reachable engine. Each resource list can fail independently.
+#[derive(Default)]
 pub struct Snapshot {
     /// Engine version reported by the CLI.
     pub version: String,
@@ -108,6 +109,8 @@ pub struct Snapshot {
     pub containers: Vec<Container>,
     /// Image references, including separate rows for multiple tags.
     pub images: Vec<Image>,
+    pub containers_error: Option<String>,
+    pub images_error: Option<String>,
 }
 
 /// A requested change to a container or image.
@@ -140,8 +143,12 @@ pub enum Action {
 /// Implementations return displayable diagnostics for connection, protocol and
 /// engine failures. An action may succeed even if a later inventory read fails.
 pub trait EngineClient: Send + Sync {
-    /// Reads the engine version and the current resource lists.
+    /// Checks that the engine version and both current resource lists can be read.
     fn snapshot(&self) -> Result<Snapshot, String>;
+    /// Reads inventory for the dashboard, allowing a partially available list.
+    fn inventory(&self) -> Result<Snapshot, String> {
+        self.snapshot()
+    }
     /// Applies one requested resource change.
     fn perform(&self, action: &Action) -> Result<(), String>;
     /// Reads recent container output for the supplied full container ID.

@@ -143,32 +143,56 @@ impl From<ImageRow> for Image {
 
 impl EngineClient for CliEngine {
     fn snapshot(&self) -> Result<Snapshot, String> {
+        let mut snapshot = self.inventory()?;
+        if let Some(error) = snapshot
+            .containers_error
+            .take()
+            .or(snapshot.images_error.take())
+        {
+            return Err(error);
+        }
+        Ok(snapshot)
+    }
+
+    fn inventory(&self) -> Result<Snapshot, String> {
         let version = self.run(
             &["version", "--format", "{{.Server.Version}}"],
             DEFAULT_TIMEOUT,
             LOG_LIMIT,
         )?;
-        let containers = self.list::<ContainerRow>(&[
-            "container",
-            "ls",
-            "--all",
-            "--no-trunc",
-            "--format",
-            "{{json .}}",
-        ])?;
-        let images = self.list::<ImageRow>(&[
-            "image",
-            "ls",
-            "--digests",
-            "--no-trunc",
-            "--format",
-            "{{json .}}",
-        ])?;
-        Ok(Snapshot {
+        let containers = self
+            .list::<ContainerRow>(&[
+                "container",
+                "ls",
+                "--all",
+                "--no-trunc",
+                "--format",
+                "{{json .}}",
+            ])
+            .map(|rows| rows.into_iter().map(Container::from).collect());
+        let images = self
+            .list::<ImageRow>(&[
+                "image",
+                "ls",
+                "--digests",
+                "--no-trunc",
+                "--format",
+                "{{json .}}",
+            ])
+            .map(|rows| rows.into_iter().map(Image::from).collect());
+        let mut snapshot = Snapshot {
             version: version.stdout.text.trim().into(),
-            containers: containers.into_iter().map(Container::from).collect(),
-            images: images.into_iter().map(Image::from).collect(),
-        })
+            ..Snapshot::default()
+        };
+        match containers {
+            Ok(rows) => snapshot.containers = rows,
+            Err(error) => snapshot.containers_error = Some(error),
+        }
+        match images {
+            Ok(rows) => snapshot.images = rows,
+            Err(error) => snapshot.images_error = Some(error),
+        }
+        Ok(snapshot)
     }
 
     fn perform(&self, action: &Action) -> Result<(), String> {

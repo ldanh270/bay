@@ -22,7 +22,7 @@ pub(super) enum Dialog {
 /// Outcome after rendering a dialog for the current frame.
 pub(super) enum DialogResult {
     Open(Dialog),
-    Submitted(Action),
+    Submitted(Action, Option<Dialog>),
     Closed,
 }
 
@@ -37,7 +37,12 @@ impl Dialog {
     }
 
     /// Updates the draft and emits an action only after valid form submission.
-    pub(super) fn show(mut self, ctx: &egui::Context) -> DialogResult {
+    pub(super) fn show(
+        mut self,
+        ctx: &egui::Context,
+        busy: bool,
+        error: Option<&str>,
+    ) -> DialogResult {
         let response = egui::Modal::new(egui::Id::unique("engine_action"))
             .frame(card())
             .show(ctx, |ui| {
@@ -45,13 +50,14 @@ impl Dialog {
                 let (title, submit) = match &self {
                     Self::Pull(_) => ("Pull image", "Pull"),
                     Self::Run { .. } => ("Run container", "Run"),
-                    Self::Remove { .. } => ("Remove resource?", "Remove"),
+                    Self::Remove { action: Action::RemoveImage(_), .. } => ("Remove image reference?", "Remove"),
+                    Self::Remove { .. } => ("Remove container?", "Remove"),
                 };
                 ui.heading(title);
-                let valid = match &mut self {
+                let valid = ui.add_enabled_ui(!busy, |ui| match &mut self {
                     Self::Pull(image) => {
                         field(ui, "Image reference", image, "alpine:latest");
-                        usable_reference(image)
+                        validate_reference(ui, image)
                     }
                     Self::Run {
                         image,
@@ -70,40 +76,62 @@ impl Dialog {
                             RichText::new("Runs in the background with networking disabled.")
                                 .color(MUTED),
                         );
-                        usable_reference(image)
+                        validate_reference(ui, image)
                     }
-                    Self::Remove { name, .. } => {
+                    Self::Remove { name, action } => {
                         ui.label(name.as_str());
+                        ui.label(match action {
+                            Action::RemoveImage(_) => "Removes this image reference from the active engine.",
+                            _ => "Removes this container and its writable layer from the active engine.",
+                        });
                         true
                     }
-                };
+                }).inner;
+                if busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Waiting for the engine…");
+                    });
+                }
+                if let Some(error) = error {
+                    ui.colored_label(DANGER, error);
+                }
                 ui.separator();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let submit = if matches!(&self, Self::Remove { .. }) {
                         ui.add(Button::new(RichText::new(submit).color(WHITE)).fill(DANGER))
                             .clicked()
                     } else {
-                        primary_button(ui, valid, submit).clicked()
+                        primary_button(ui, valid && !busy, submit).clicked()
                     };
-                    (submit, ui.button("Cancel").clicked())
+                    (submit, ui.add_enabled(!busy, Button::new("Cancel")).clicked())
                 })
                 .inner
             });
+        if busy {
+            return DialogResult::Open(self);
+        }
         if response.inner.0 {
-            DialogResult::Submitted(match self {
-                Self::Pull(image) => Action::Pull(image.trim().into()),
+            let action = match self {
+                Self::Pull(ref image) => Action::Pull(image.trim().into()),
                 Self::Run {
-                    image,
-                    name,
-                    command,
+                    ref image,
+                    ref name,
+                    ref command,
                 } => Action::Run {
                     image: image.trim().into(),
                     name: name.trim().into(),
-                    command,
+                    command: command.clone(),
                 },
-                Self::Remove { action, .. } => action,
-            })
-        } else if response.inner.1 || response.should_close() {
+                Self::Remove { action, .. } => return DialogResult::Submitted(action, None),
+            };
+            return DialogResult::Submitted(action, Some(self));
+        }
+        let clicked_outside = response.backdrop_response.clicked();
+        let close = response.inner.1
+            || ((!clicked_outside || matches!(&self, Self::Remove { .. }))
+                && response.should_close());
+        if close {
             DialogResult::Closed
         } else {
             DialogResult::Open(self)
@@ -111,7 +139,14 @@ impl Dialog {
     }
 }
 
-fn usable_reference(value: &str) -> bool {
+fn validate_reference(ui: &mut egui::Ui, value: &str) -> bool {
     let value = value.trim();
-    !value.is_empty() && !value.starts_with('-') && !value.chars().any(char::is_whitespace)
+    if value.starts_with('-') || value.chars().any(char::is_whitespace) {
+        ui.colored_label(
+            DANGER,
+            "An image reference cannot start with a dash or contain spaces.",
+        );
+        return false;
+    }
+    !value.is_empty()
 }

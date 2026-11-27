@@ -7,37 +7,48 @@ use std::sync::{Arc, mpsc};
 /// Schedules engine calls off the UI thread and publishes their results on poll.
 ///
 /// The dashboard accepts one pending job at a time so mutations and subsequent
-/// inventory reads stay ordered. Reconnecting drops results from the old target.
+/// inventory reads stay ordered. A failed connection probe leaves the active
+/// engine and its inventory intact.
 pub struct Dashboard {
     client: Arc<dyn EngineClient>,
     /// Latest successful inventory, kept on screen if refresh fails.
     pub snapshot: Option<Snapshot>,
-    /// Whether the latest inventory read succeeded.
+    /// Whether the engine responded to the latest inventory read.
     pub online: bool,
-    /// Latest operation or connection error.
+    /// Failure to query the active engine, independent of the last operation.
     pub error: Option<String>,
+    pub operation_error: Option<String>,
     /// Confirmation from the latest successful mutation.
     pub notice: Option<&'static str>,
     /// Most recently fetched container ID and its output.
-    pub logs: Option<(String, String)>,
-    /// Most recent Compose output, keyed by its project.
-    pub compose_output: Option<(ComposeProject, String)>,
+    pub logs: Option<(String, Result<String, String>)>,
+    /// Most recent Compose result, keyed by its project.
+    pub compose_output: Option<(ComposeProject, Result<String, String>)>,
+    pub connection_result: Option<Result<(), String>>,
+    pub form_result: Option<Result<(), String>>,
     pending: Option<PendingJob>,
 }
 
 struct PendingJob {
     description: &'static str,
-    result: mpsc::Receiver<Result<Update, String>>,
+    result: mpsc::Receiver<Update>,
 }
 
 enum Update {
-    Inventory {
+    Inventory(Result<Snapshot, String>),
+    Connection {
+        client: Arc<dyn EngineClient>,
         snapshot: Result<Snapshot, String>,
-        notice: Option<&'static str>,
+    },
+    Action {
+        snapshot: Result<Snapshot, String>,
+        result: Result<(), String>,
+        notice: &'static str,
+        form: bool,
     },
     Logs {
         id: String,
-        text: String,
+        output: Result<String, String>,
     },
     Compose {
         project: ComposeProject,
@@ -54,17 +65,22 @@ impl Dashboard {
             snapshot: None,
             online: false,
             error: None,
+            operation_error: None,
             notice: None,
             logs: None,
             compose_output: None,
+            connection_result: None,
+            form_result: None,
             pending: None,
         }
     }
 
-    /// Resets resource and log state before fetching from a new connection.
-    pub fn connect(&mut self, client: Arc<dyn EngineClient>) {
-        *self = Self::new(client);
-        self.refresh();
+    /// Tests a candidate engine before replacing the active connection.
+    pub fn probe_connection(&mut self, client: Arc<dyn EngineClient>) {
+        self.begin("Testing connection", move |_| Update::Connection {
+            snapshot: client.snapshot(),
+            client,
+        });
     }
 
     /// Returns the user-visible description of the current job, if any.
@@ -75,54 +91,51 @@ impl Dashboard {
     /// Schedules an inventory read when no other job is pending.
     pub fn refresh(&mut self) {
         self.begin("Refreshing engine", |client| {
-            Ok(Update::Inventory {
-                snapshot: client.snapshot(),
-                notice: None,
-            })
+            Update::Inventory(client.inventory())
         });
     }
 
-    /// Schedules a mutation followed by an inventory read on success.
+    /// Reconciles inventory even after an error, since a mutation may have
+    /// changed resources before its CLI process timed out or returned a failure.
     pub fn perform(&mut self, action: Action) {
         let (description, notice) = feedback(&action);
+        let form = matches!(&action, Action::Pull(_) | Action::Run { .. });
         self.begin(description, move |client| {
-            client.perform(&action)?;
-            Ok(Update::Inventory {
-                snapshot: client.snapshot(),
-                notice: Some(notice),
-            })
+            let result = client.perform(&action);
+            Update::Action {
+                snapshot: client.inventory(),
+                result,
+                notice,
+                form,
+            }
         });
     }
 
     /// Schedules an output read whose result is keyed by the container ID.
     pub fn read_logs(&mut self, id: String) {
-        self.begin("Reading container logs", move |client| {
-            let text = client.logs(&id)?;
-            Ok(Update::Logs { id, text })
+        self.begin("Reading container logs", move |client| Update::Logs {
+            output: client.logs(&id),
+            id,
         });
     }
 
     /// Runs one Compose operation and refreshes inventory after mutations.
     pub fn compose(&mut self, project: ComposeProject, operation: ComposeOperation) {
-        if self.pending.is_some() {
-            return;
-        }
-        self.compose_output = None;
         self.begin("Running Compose", move |client| {
             let output = client.compose(&project, operation);
-            let snapshot = operation.changes_resources().then(|| client.snapshot());
-            Ok(Update::Compose {
+            let snapshot = operation.changes_resources().then(|| client.inventory());
+            Update::Compose {
                 project,
                 output,
                 snapshot,
-            })
+            }
         });
     }
 
     fn begin(
         &mut self,
         description: &'static str,
-        op: impl FnOnce(&dyn EngineClient) -> Result<Update, String> + Send + 'static,
+        op: impl FnOnce(&dyn EngineClient) -> Update + Send + 'static,
     ) {
         if self.pending.is_some() {
             return;
@@ -136,7 +149,7 @@ impl Dashboard {
             description,
             result,
         });
-        self.error = None;
+        self.operation_error = None;
         self.notice = None;
     }
 
@@ -146,20 +159,39 @@ impl Dashboard {
             return;
         };
         let update = match job.result.try_recv() {
-            Ok(update) => update,
+            Ok(update) => Some(update),
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err("The engine task ended unexpectedly.".into())
-            }
+            Err(mpsc::TryRecvError::Disconnected) => None,
         };
         self.pending = None;
         match update {
-            Ok(Update::Inventory { snapshot, notice }) => {
-                self.notice = notice;
+            Some(Update::Inventory(snapshot)) => self.apply_inventory(snapshot),
+            Some(Update::Connection { client, snapshot }) => match snapshot {
+                Ok(snapshot) => {
+                    *self = Self::new(client);
+                    self.apply_inventory(Ok(snapshot));
+                    self.connection_result = Some(Ok(()));
+                }
+                Err(error) => self.connection_result = Some(Err(error)),
+            },
+            Some(Update::Action {
+                snapshot,
+                result,
+                notice,
+                form,
+            }) => {
                 self.apply_inventory(snapshot);
+                if result.is_ok() {
+                    self.notice = Some(notice);
+                }
+                if form {
+                    self.form_result = Some(result);
+                } else {
+                    self.operation_error = result.err();
+                }
             }
-            Ok(Update::Logs { id, text }) => self.logs = Some((id, text)),
-            Ok(Update::Compose {
+            Some(Update::Logs { id, output }) => self.logs = Some((id, output)),
+            Some(Update::Compose {
                 project,
                 output,
                 snapshot,
@@ -167,19 +199,27 @@ impl Dashboard {
                 if let Some(snapshot) = snapshot {
                     self.apply_inventory(snapshot);
                 }
-                match output {
-                    Ok(text) => self.compose_output = Some((project, text)),
-                    Err(error) => self.error = Some(error),
-                }
+                self.compose_output = Some((project, output));
             }
-            Err(error) => self.error = Some(error),
+            None => self.operation_error = Some("The engine task ended unexpectedly.".into()),
         }
     }
 
     fn apply_inventory(&mut self, snapshot: Result<Snapshot, String>) {
         self.online = snapshot.is_ok();
         match snapshot {
-            Ok(snapshot) => self.snapshot = Some(snapshot),
+            Ok(mut snapshot) => {
+                self.error = None;
+                if let Some(previous) = self.snapshot.take() {
+                    if snapshot.containers_error.is_some() {
+                        snapshot.containers = previous.containers;
+                    }
+                    if snapshot.images_error.is_some() {
+                        snapshot.images = previous.images;
+                    }
+                }
+                self.snapshot = Some(snapshot);
+            }
             Err(error) => self.error = Some(error),
         }
     }
@@ -218,6 +258,7 @@ mod tests {
                     state: if running { "running" } else { "exited" }.into(),
                 }],
                 images: Vec::new(),
+                ..Snapshot::default()
             })
         }
 
@@ -225,6 +266,10 @@ mod tests {
             let running = match action {
                 Action::Start(id) | Action::Restart(id) if id == "test-id" => true,
                 Action::Stop(id) if id == "test-id" => false,
+                Action::Stop(id) if id == "timeout-test" => {
+                    *self.0.lock().unwrap() = Ok(false);
+                    return Err("CLI timed out".into());
+                }
                 _ => return Err("Unexpected action".into()),
             };
             *self.0.lock().unwrap() = Ok(running);
@@ -277,7 +322,7 @@ mod tests {
         complete(&mut dashboard);
         assert_eq!(
             dashboard.logs,
-            Some(("test-id".into(), "test-id: ready".into()))
+            Some(("test-id".into(), Ok("test-id: ready".into())))
         );
     }
 
@@ -290,14 +335,17 @@ mod tests {
         assert!(dashboard.snapshot.as_ref().unwrap().containers[0].is_running());
         assert_eq!(
             dashboard.compose_output,
-            Some((project.clone(), "test-project: started".into()))
+            Some((project.clone(), Ok("test-project: started".into())))
         );
 
-        dashboard.compose(project, ComposeOperation::Down);
+        dashboard.compose(project.clone(), ComposeOperation::Down);
         complete(&mut dashboard);
         assert!(!dashboard.snapshot.as_ref().unwrap().containers[0].is_running());
-        assert_eq!(dashboard.error.as_deref(), Some("network cleanup failed"));
-        assert!(dashboard.compose_output.is_none());
+        assert!(dashboard.error.is_none());
+        assert_eq!(
+            dashboard.compose_output,
+            Some((project, Err("network cleanup failed".into())))
+        );
     }
 
     #[test]
@@ -317,5 +365,47 @@ mod tests {
         complete(&mut dashboard);
         assert!(dashboard.online);
         assert!(dashboard.error.is_none());
+    }
+
+    #[test]
+    fn mutation_error_still_reconciles_inventory() {
+        let mut dashboard = Dashboard::new(Arc::new(TestEngine(Mutex::new(Ok(true)))));
+        dashboard.refresh();
+        complete(&mut dashboard);
+        dashboard.perform(Action::Stop("timeout-test".into()));
+        complete(&mut dashboard);
+        assert!(!dashboard.snapshot.as_ref().unwrap().containers[0].is_running());
+    }
+
+    #[test]
+    fn unreadable_images_keep_the_engine_online_and_preserve_only_the_failed_list() {
+        use crate::engine::Image;
+
+        let engine = TestEngine(Mutex::new(Ok(false)));
+        let cached = TestEngine(Mutex::new(Ok(true)));
+        let mut dashboard = Dashboard::new(Arc::new(TestEngine(Mutex::new(Ok(true)))));
+        let mut previous = cached.snapshot().unwrap();
+        previous.images = vec![Image {
+            repository: "alpine".into(),
+            tag: "latest".into(),
+            digest: "<none>".into(),
+            size: "8 MB".into(),
+        }];
+        dashboard.apply_inventory(Ok(previous));
+        let mut partial = engine.snapshot().unwrap();
+        partial.images_error = Some("image listing failed".into());
+        dashboard.apply_inventory(Ok(partial));
+        assert!(dashboard.online && dashboard.error.is_none());
+        let snapshot = dashboard.snapshot.as_ref().unwrap();
+        assert!(!snapshot.containers[0].is_running());
+        assert_eq!(snapshot.images[0].repository, "alpine");
+        assert_eq!(
+            snapshot.images_error.as_deref(),
+            Some("image listing failed")
+        );
+        dashboard.apply_inventory(engine.snapshot());
+        let recovered = dashboard.snapshot.as_ref().unwrap();
+        assert!(recovered.images.is_empty());
+        assert!(recovered.images_error.is_none());
     }
 }

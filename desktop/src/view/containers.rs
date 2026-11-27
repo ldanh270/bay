@@ -3,11 +3,15 @@
 use super::resources::{ROW_HEIGHT, ResourceEvent, empty, header, matches_query, table, toolbar};
 use super::theme::{DANGER, GREEN, INK, MUTED, SIDE_TEXT, card, cell, primary_button, status};
 use crate::engine::{Action, Container};
-use eframe::egui::{self, Align, Button, Frame, Label, Layout, RichText, Ui, vec2};
+use eframe::egui::{
+    self, Align, Button, CursorIcon, Frame, Label, Layout, RichText, Sense, Ui, vec2,
+};
 use egui_extras::Column;
 
 const INSPECTOR_WIDTH: f32 = 300.0;
 const SPLIT_AT: f32 = 850.0;
+const MIN_NAME_WIDTH: f32 = 122.0;
+const LOG_VIEWPORT_HEIGHT: f32 = 240.0;
 
 /// Draws the current container list and the inspector for the selected ID.
 pub(super) fn page(
@@ -15,20 +19,17 @@ pub(super) fn page(
     containers: &[Container],
     search: &mut String,
     selected: &mut Option<String>,
-    logs: Option<&(String, String)>,
+    logs: Option<&(String, Result<String, String>)>,
     ready: bool,
 ) -> Option<ResourceEvent> {
     let running = containers.iter().filter(|item| item.is_running()).count();
     toolbar(
         ui,
-        &format!("{running} running / {} total", containers.len()),
+        &format!("{running} running · {} total", containers.len()),
         search,
-        "Filter containers",
+        "Filter by name, image, state or ID",
     );
-    if !containers
-        .iter()
-        .any(|item| selected.as_ref() == Some(&item.id))
-    {
+    if selected.is_none() {
         *selected = containers.first().map(|item| item.id.clone());
     }
     let query = search.trim().to_lowercase();
@@ -47,16 +48,14 @@ pub(super) fn page(
         })
         .collect();
 
-    let selected_is_visible = visible
-        .iter()
-        .any(|item| selected.as_ref() == Some(&item.id));
-    let split = ui.available_width() >= SPLIT_AT && selected_is_visible;
+    let split = ui.available_width() >= SPLIT_AT && !visible.is_empty();
+    let height = if split {
+        (ui.ctx().content_rect().height() - 190.0).max(240.0)
+    } else {
+        // Reserve room for the inspector controls below the table.
+        (ui.ctx().content_rect().height() - 360.0).clamp(108.0, 244.0)
+    };
     let draw_table = |ui: &mut Ui, selected: &mut Option<String>| {
-        let height = if split {
-            (ui.ctx().content_rect().height() - 190.0).max(240.0)
-        } else {
-            244.0
-        };
         if let Some(id) = container_table(
             ui,
             &visible,
@@ -68,13 +67,14 @@ pub(super) fn page(
         }
     };
     let draw_selection = |ui: &mut Ui, selected: Option<&str>| {
+        if visible.is_empty() {
+            return None;
+        }
         let container = visible
             .iter()
-            .find(|item| Some(item.id.as_str()) == selected)?;
-        let text = logs
-            .filter(|(id, _)| id == &container.id)
-            .map(|(_, text)| text.as_str());
-        container_inspector(ui, container, text, ready)
+            .copied()
+            .find(|item| Some(item.id.as_str()) == selected);
+        container_inspector(ui, container, logs, ready)
     };
     if split {
         ui.horizontal_top(|ui| {
@@ -125,15 +125,17 @@ fn container_table(
             }
             let width = ui.available_width();
             let mut clicked = None;
+            ui.style_mut().interaction.selectable_labels = false;
             table(ui, "containers", height)
+                .sense(Sense::click() - Sense::FOCUSABLE)
                 .column(
                     Column::initial(width * 0.35)
-                        .at_least(122.0)
+                        .range(MIN_NAME_WIDTH..=(width * 0.5).max(MIN_NAME_WIDTH))
                         .clip(true)
                         .resizable(true),
                 )
                 .column(Column::remainder().at_least(105.0).clip(true))
-                .column(Column::exact(98.0).clip(true))
+                .column(Column::exact(108.0).clip(true))
                 .header(28.0, |mut row| {
                     header(&mut row, ["Container", "Image", "State"])
                 })
@@ -142,23 +144,28 @@ fn container_table(
                         let item = rows[row.index()];
                         let is_selected = selected == Some(item.id.as_str());
                         row.set_selected(is_selected);
+                        let mut name_clicked = false;
                         row.col(|ui| {
-                            if ui
+                            ui.spacing_mut().button_padding.x = 3.0;
+                            name_clicked = ui
                                 .add(
                                     Button::selectable(
                                         is_selected,
                                         RichText::new(&item.names).strong(),
                                     )
+                                    .frame_when_inactive(false)
                                     .wrap_mode(egui::TextWrapMode::Truncate),
                                 )
                                 .on_hover_text(&item.names)
-                                .clicked()
-                            {
-                                clicked = Some(item.id.clone());
-                            }
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked();
                         });
                         row.col(|ui| cell(ui, &item.image));
                         row.col(|ui| status(ui, &item.state, state_color(item)));
+                        let row_response = row.response().on_hover_cursor(CursorIcon::PointingHand);
+                        if name_clicked || row_response.clicked() {
+                            clicked = Some(item.id.clone());
+                        }
                     });
                 });
             clicked
@@ -168,14 +175,27 @@ fn container_table(
 
 fn container_inspector(
     ui: &mut Ui,
-    item: &Container,
-    logs: Option<&str>,
+    item: Option<&Container>,
+    logs: Option<&(String, Result<String, String>)>,
     ready: bool,
 ) -> Option<ResourceEvent> {
     card()
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Container details").color(MUTED).strong());
+            let Some(item) = item else {
+                ui.label(RichText::new("Container details").color(MUTED).strong());
+                ui.label(RichText::new("Select a container to view its details.").color(MUTED));
+                return None;
+            };
+            let read = ui
+                .horizontal(|ui| {
+                    ui.label(RichText::new("Container details").color(MUTED).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_enabled(ready, Button::new("Read logs")).clicked()
+                    })
+                    .inner
+                })
+                .inner;
             ui.add(Label::new(RichText::new(&item.names).size(22.0).strong()).truncate())
                 .on_hover_text(&item.names);
             ui.horizontal_wrapped(|ui| {
@@ -184,12 +204,21 @@ fn container_inspector(
                 ui.label(RichText::new(short_id).monospace().color(MUTED))
                     .on_hover_text(&item.id);
             });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Image").color(MUTED));
+                cell(ui, &item.image);
+            });
             ui.separator();
             let operation = ui
                 .horizontal_wrapped(|ui| {
                     let mut command = None;
                     let running = item.is_running();
-                    if primary_button(ui, ready, if running { "Stop" } else { "Start" }).clicked() {
+                    let stopped = matches!(item.state.as_str(), "created" | "exited");
+                    let can_remove = stopped || item.state == "dead";
+                    if (running || stopped)
+                        && primary_button(ui, ready, if running { "Stop" } else { "Start" })
+                            .clicked()
+                    {
                         let id = item.id.clone();
                         command = Some(ResourceEvent::Apply(if running {
                             Action::Stop(id)
@@ -197,38 +226,50 @@ fn container_inspector(
                             Action::Start(id)
                         }));
                     }
-                    if ui.add_enabled(ready, Button::new("Restart")).clicked() {
+                    if (running || stopped)
+                        && ui.add_enabled(ready, Button::new("Restart")).clicked()
+                    {
                         command = Some(ResourceEvent::Apply(Action::Restart(item.id.clone())));
                     }
-                    if ui
-                        .add_enabled(
-                            ready && !running,
+                    if can_remove || running {
+                        let remove = ui.add_enabled(
+                            ready && can_remove,
                             Button::new(RichText::new("Remove").color(DANGER)),
-                        )
-                        .clicked()
-                    {
-                        command = Some(ResourceEvent::ConfirmRemoval {
-                            name: item.names.clone(),
-                            action: Action::RemoveContainer(item.id.clone()),
-                        });
+                        );
+                        if running {
+                            remove
+                                .on_disabled_hover_text("Stop this container before removing it.");
+                        } else if remove.clicked() {
+                            command = Some(ResourceEvent::ConfirmRemoval {
+                                name: item.names.clone(),
+                                action: Action::RemoveContainer(item.id.clone()),
+                            });
+                        }
+                    }
+                    if !running && !stopped && !can_remove {
+                        ui.label(
+                            RichText::new("Lifecycle controls are unavailable in this state.")
+                                .color(MUTED),
+                        );
                     }
                     command
                 })
                 .inner;
             ui.separator();
-            let read = ui
-                .horizontal(|ui| {
-                    ui.label(RichText::new("Logs").strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled(ready, Button::new("Read logs")).clicked()
-                    })
-                    .inner
-                })
-                .inner;
-            if let Some(text) = logs {
-                log_output(ui, &item.id, text);
-            } else {
-                ui.label(RichText::new("Read logs to see this container's output.").color(MUTED));
+            ui.label(RichText::new("Logs").strong());
+            match logs
+                .filter(|(id, _)| id == &item.id)
+                .map(|(_, result)| result)
+            {
+                Some(Ok(text)) => log_output(ui, &item.id, text),
+                Some(Err(error)) => {
+                    ui.colored_label(DANGER, error);
+                }
+                None => {
+                    ui.label(
+                        RichText::new("Read logs to see this container's output.").color(MUTED),
+                    );
+                }
             }
             operation.or_else(|| read.then(|| ResourceEvent::ReadLogs(item.id.clone())))
         })
@@ -244,7 +285,8 @@ fn log_output(ui: &mut Ui, id: &str, text: &str) {
             ui.set_min_width(ui.available_width());
             egui::ScrollArea::both()
                 .id_salt(("logs", id))
-                .max_height(240.0)
+                .min_scrolled_height(LOG_VIEWPORT_HEIGHT)
+                .max_height(LOG_VIEWPORT_HEIGHT)
                 .show(ui, |ui| {
                     let text = if text.is_empty() {
                         "No log output."
