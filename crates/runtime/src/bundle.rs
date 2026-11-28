@@ -99,6 +99,35 @@ pub fn write_rootless_with_mounts(
     read_only: bool,
     bind_mounts: &[BindMount],
 ) -> io::Result<()> {
+    write_rootless_config(bundle, process, uid, gid, read_only, bind_mounts, None)
+}
+
+pub struct NetworkHook<'a> {
+    pub daemon: &'a Path,
+    pub interface: &'a str,
+    pub address: u8,
+}
+
+pub fn write_rootless_networked(
+    bundle: &Path,
+    process: &Process,
+    read_only: bool,
+    bind_mounts: &[BindMount],
+    network: NetworkHook<'_>,
+) -> io::Result<()> {
+    // Youki is launched inside the gateway's user namespace, with UID/GID 0.
+    write_rootless_config(bundle, process, 0, 0, read_only, bind_mounts, Some(network))
+}
+
+fn write_rootless_config(
+    bundle: &Path,
+    process: &Process,
+    uid: u32,
+    gid: u32,
+    read_only: bool,
+    bind_mounts: &[BindMount],
+    network: Option<NetworkHook<'_>>,
+) -> io::Result<()> {
     if !matches!(process.user.as_str(), "" | "0" | "0:0") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -143,6 +172,14 @@ pub fn write_rootless_with_mounts(
     });
     if let Value::Array(mounts) = &mut config["mounts"] {
         mounts.extend(bind_mounts.iter().map(BindMount::oci));
+    }
+    if let Some(network) = network {
+        config["hooks"] = json!({"createRuntime": [{
+            "path": network.daemon,
+            "args": [network.daemon, "--network-hook", network.address.to_string(), network.interface],
+            "env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+            "timeout": 5,
+        }]});
     }
     let mut destination = OpenOptions::new()
         .write(true)

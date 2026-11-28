@@ -42,20 +42,9 @@ printf 'exit code: %s\n' "$?"
 
 ## Docker Compose
 
-Cài Docker CLI và plugin Docker Compose trong Linux hoặc WSL đang chạy `rdocker`. Dùng `rdocker compose version` để kiểm tra plugin. Tính năng của project phụ thuộc engine mà `rdocker` đang kết nối.
-
-### Docker Engine Linux
-
-Để chạy project có mạng bridge, volume, `healthcheck` hoặc `build`, cài Docker Engine cùng plugin Compose và Buildx trong Linux hoặc distro WSL dùng cho engine. Có thể cài engine rootless và dùng Unix socket trong thư mục runtime của user. Xác minh đường dẫn socket với cấu hình daemon. [Docker Engine rootless](https://docs.docker.com/engine/security/rootless/) · [Cài Docker Compose](https://docs.docker.com/compose/install/linux/)
-
-Ví dụ với socket rootless mặc định và plugin Buildx dùng builder của engine đang chọn:
+Chạy CLI và daemon từ cùng phiên bản rdocker. Trong thư mục project, chạy:
 
 ```sh
-export RDOCKER_HOST="unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
-rdocker version
-rdocker compose version
-rdocker buildx version
-cd /duong-dan/project
 rdocker compose up -d --build --wait
 rdocker compose ps
 rdocker compose logs --follow
@@ -64,11 +53,7 @@ rdocker compose down
 
 `--wait` đợi service chạy hoặc đạt trạng thái healthy nếu có healthcheck. Trên mạng mặc định của project, service có thể truy cập nhau bằng tên service. `down` dọn container và mạng của project và giữ named volume. Dùng `down --volumes` khi muốn xóa dữ liệu volume của project.
 
-### Daemon Rust `rdockerd`
-
-Compose 5.5.1 đã được kiểm thử cùng Youki 0.8.0 rootless trên WSL 2.
-
-Tạo `compose.yaml` với `image` và `network_mode: none` trên từng service:
+Để chạy service độc lập không dùng bridge, đặt `network_mode: none`:
 
 ```yaml
 services:
@@ -90,7 +75,7 @@ rdocker compose down
 
 Chạy lại `up` với cấu hình cũ giữ nguyên container đang chạy. Khi cần thay container, `up -d --force-recreate --no-build` tạo container mới và khôi phục tên service. `ps`, `logs`, `start`, `stop` và `restart` có thể chọn service. `down` chỉ dọn container thuộc project được chọn.
 
-`--wait` trong profile này kiểm tra trạng thái đang chạy. Các service tách biệt về mạng. Dùng cấu hình không có build, mount, published ports hoặc healthcheck. Attached `up` và `logs --follow` còn cần event stream của Engine.
+`rdocker compose config` hỗ trợ `--format json`, `--services`, `--profiles` và `--quiet`. Để xem chỉ ID container, dùng `rdocker compose ps -q`. Có thể chạy `rdocker compose exec -T SERVICE COMMAND` cho lệnh không tương tác.
 
 ## Desktop
 
@@ -111,15 +96,14 @@ Nếu lỗi xảy ra sau khi đã tải danh sách, màn hình giữ dữ liệu
 
 | Khả năng | Trạng thái |
 |---|---|
-| Docker CLI, API negotiation 1.40, Unix socket | Đã kiểm thử trong profile Linux |
+| CLI, Desktop, daemon | CLI Rust gửi yêu cầu qua Unix socket tới `rdockerd`. Desktop Windows dùng CLI trong WSL 2. |
 | Pull, inspect, list, tag, rmi, save | Có trong profile hiện tại |
 | Run, attach, wait, logs, stop, kill, start, restart, rm | Có trong profile `--network none`, một UID/GID map |
-| Exec không tương tác | Runtime double đạt; Youki 0.8.0 rootless trên WSL 2 trả `EPERM` |
+| Exec và healthcheck | Có đường chạy không tương tác (hỗ trợ cả rootless trên WSL 2 qua user namespace) và trạng thái health. TTY và stdin tương tác vẫn thiếu. |
 | Bind mount cục bộ | Đã kiểm thử đọc/ghi và chỉ đọc trong profile rootless với source đã tồn tại |
-| Named volume cục bộ | API tạo, liệt kê và đọc metadata. Volume đã tạo trước dùng được với mount `volume-nocopy`. Copy-up mặc định và xóa volume chưa hoàn tất |
-| TTY, stdin tương tác, bridge, publish port | Chưa hoàn tất |
-| Compose với `network_mode: none` | `up -d`, `--wait`, `--force-recreate`, `ps`, `logs`, `start`, `stop`, `restart`, `down` đã qua kiểm thử trong profile image-only |
-| Compose với bridge, volume, healthcheck, Dockerfile build và `logs --follow` | Dùng Docker Engine Linux qua socket được chọn. `rdockerd` hiện hỗ trợ profile ở dòng trên. |
-| Windows named pipe bridge | Chưa hoàn tất; desktop hiện gọi CLI Linux qua WSL |
+| Named volume cục bộ | Tạo, giữ qua `down`, seed dữ liệu từ image và xóa bằng `down --volumes` (kể cả thư mục chỉ đọc). Volume external được giữ. |
+| Bridge trên WSL 2 rootless | Một bridge IPv4 mỗi service, DNS theo tên và alias, publish cổng TCP và UDP. Bật tùy chọn `RDOCKER_SLIRP4NETNS` trong daemon để kết nối IPv4 ra ngoài. Nhiều mạng mỗi container chưa được hỗ trợ. |
+| Dockerfile | Build nhiều stage, `RUN`, `COPY`, metadata, cache và mount `RUN` kiểu bind chỉ đọc, tmpfs hoặc cache. `RDOCKER_SLIRP4NETNS` cấp IPv4 ra ngoài cho `RUN` dùng mạng mặc định. `network: none` giữ bước build cô lập. |
+| Compose | `up` chạy foreground hoặc detached, `--wait`, `--force-recreate`, `build`, `pull`, `ps`, `logs`, `exec -T`, `start`, `stop`, `restart`, `down`. Hỗ trợ `configs` và `secrets` từ file cục bộ dưới dạng mount chỉ đọc. TTY và stdin tương tác vẫn thiếu. |
 
 Thông tin kiểm thử và các giới hạn cụ thể được cập nhật trong [kế hoạch](superpowers/plans/2026-11-25-rdocker-engine.md).

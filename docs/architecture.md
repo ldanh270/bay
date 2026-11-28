@@ -6,9 +6,9 @@
 flowchart LR
     GUI[Desktop egui] --> Adapter[CLI adapter]
     Adapter --> CLI[rdocker]
-    CLI --> DockerCLI[Docker CLI chính thức]
-    DockerCLI -->|Unix socket, Engine API 1.40| API[rdockerd API]
-    DockerCLI -->|Unix socket được cấu hình| Moby[Docker Engine Linux]
+    CLI -->|Unix socket| API[rdockerd API]
+    API --> Builder[Builder Rust]
+    Builder --> Images
     API --> State[SQLite state]
     API --> Images[Image store]
     Images --> Registry[OCI registry]
@@ -17,13 +17,15 @@ flowchart LR
     Youki --> Container[Linux container]
 ```
 
-Trên Windows, desktop gọi `wsl.exe` với distro và user đã cấu hình, sau đó chạy `rdocker` trong Linux. `rdocker` đặt `DOCKER_HOST` cho Docker CLI. Có thể kết nối daemon Rust hoặc Docker Engine Linux bằng đường dẫn socket của daemon đó. Mỗi engine sở hữu image, container, volume và mạng của mình.
+Trên Windows, Desktop gọi `wsl.exe` với distro và user đã cấu hình, sau đó chạy `rdocker` trong Linux. CLI gửi request trực tiếp đến socket `rdockerd`. Mỗi daemon sở hữu image, container, volume và mạng trong data root của mình.
 
 ## Các thành phần
 
 | Đường dẫn | Trách nhiệm |
 |---|---|
-| `crates/rdocker` | Chọn host, truyền nguyên tham số tới Docker CLI |
+| `crates/rdocker` | CLI và điều phối trạng thái project Compose |
+| `crates/compose` | Nạp và chuẩn hóa YAML, biến môi trường và tài nguyên project |
+| `crates/builder` | Đọc Dockerfile, chạy các stage và ghi image OCI |
 | `crates/rdockerd` | Tạo socket, mở state, khởi chạy HTTP server và monitor |
 | `crates/engine-api` | Route Engine API, schema, luồng attach/log, vòng đời container và image |
 | `crates/state` | SQLite metadata, reservation, trạng thái container và kết quả các lần thoát |
@@ -46,4 +48,4 @@ Data root chứa `engine.sqlite3`, blob store và thư mục container/OCI. SQLi
 
 `EngineClient` là hợp đồng blocking. `Dashboard` chạy một tác vụ nền tại một thời điểm và đưa kết quả về UI. Các view phát action có kiểu dữ liệu rõ ràng. `process.rs` giới hạn dữ liệu capture và thời gian chờ. Giao diện dùng `eframe`/OpenGL và bảng `egui_extras`. Tài liệu API nội bộ có thể tạo bằng lệnh trong [phát triển](development.md).
 
-Adapter Compose dùng cùng connection với inventory. Adapter truyền file, project và subcommand thành từng đối số và chạy trong thư mục của file. Docker Compose xử lý YAML, `.env`, dependency và điều phối vòng đời. Docker Engine cung cấp bridge, DNS nội bộ, volume, healthcheck và event stream. Buildx chạy build trên builder đã cấu hình. Sau thao tác thay đổi tài nguyên, dashboard đọc lại inventory cả khi Compose báo lỗi vì project có thể đã thay đổi một phần.
+Adapter Compose dùng cùng connection với inventory. Adapter truyền file, project và subcommand thành từng đối số và chạy trong thư mục của file. CLI Rust xử lý YAML, `.env`, dependency và điều phối vòng đời. `rdockerd` quản lý bridge, DNS nội bộ, volume, healthcheck và chuyển yêu cầu build sang crate `rdocker-builder`. Sau thao tác thay đổi tài nguyên, dashboard đọc lại inventory để nhận trạng thái thực tế.

@@ -6,12 +6,12 @@
 
 ## Yêu cầu
 
-Các bước dưới đây cài daemon Rust `rdockerd`. Nếu mục tiêu là chạy project Compose có bridge, volume hoặc Dockerfile build, làm theo [hướng dẫn kết nối Docker Engine Linux](usage.md#docker-engine-linux). Desktop dùng cùng client `rdocker` với cả hai engine.
+Các bước dưới đây build và khởi động `rdockerd`. CLI và Desktop dùng cùng kết nối Unix socket tới daemon.
 
 - Linux amd64 với user namespaces và cgroup v2. WSL 2 là môi trường kiểm thử riêng.
-- Rust và Cargo hỗ trợ edition 2024, Docker CLI và Youki trong `PATH`. Có thể chỉ định đường dẫn bằng các biến môi trường trong [cấu hình](operations.md#cấu-hình).
+- Rust và Cargo hỗ trợ edition 2024, Youki trong `PATH` và các công cụ Linux `ip`, `unshare`, `nsenter` cho mạng bridge. Có thể chỉ định đường dẫn Youki bằng biến môi trường trong [cấu hình](operations.md#cấu-hình).
 - Với Youki rootless, cần user systemd manager và cấu hình cgroup phù hợp. Khởi động daemon bằng cùng tài khoản sẽ chạy container.
-- Windows desktop cần WSL 2 và bản build `rdocker`, `rdockerd`, Docker CLI, Youki **bên trong distro Linux**. Named pipe bridge của CLI Windows chưa hoàn tất.
+- Windows Desktop cần WSL 2 và các binary `rdocker`, `rdockerd`, Youki bên trong distro Linux. Bộ cài chuẩn bị distro và profile kết nối.
 
 Môi trường đã nghiệm thu trước đây gồm Ubuntu 24.04.5 trên WSL 2, Youki 0.8.0, Docker CLI 29.8.2 và systemd user manager. Phiên bản khác cần được kiểm thử trong môi trường của bạn.
 
@@ -38,7 +38,7 @@ target/debug/rdocker pull alpine
 target/debug/rdocker run --rm --network none alpine sh -c 'echo hello from rdocker'
 ```
 
-Docker CLI và Youki phải có thể chạy bởi user khởi động daemon. Xem [vận hành](operations.md) nếu daemon hoặc runtime không khởi động.
+Youki phải chạy được bằng user khởi động daemon. Xem [vận hành](operations.md) nếu daemon hoặc runtime không khởi động.
 
 ## Chạy desktop Windows
 
@@ -49,9 +49,9 @@ cargo build --manifest-path desktop/Cargo.toml --locked --release
 .\desktop\target\release\rdocker-desktop.exe
 ```
 
-Trong **Connection**, nhập tên distro WSL và user đang chạy daemon. Nhập đường dẫn Linux tuyệt đối tới `target/debug/rdocker` nếu lệnh chưa nằm trong `PATH` của distro. Điền đường dẫn socket Linux đã dùng ở trên và đường dẫn Docker CLI Linux nếu cần, sau đó chọn **Apply and connect**. Desktop lưu cấu hình cục bộ. Đường dẫn Windows không thể thay cho đường dẫn Linux trong các trường này.
+Trong **Connection**, nhập tên distro WSL và user đang chạy daemon. Nhập đường dẫn Linux tuyệt đối tới `target/debug/rdocker` nếu lệnh chưa nằm trong `PATH` của distro. Điền socket Linux đã dùng ở trên, sau đó chọn **Apply and connect**. Desktop lưu cấu hình cục bộ.
 
-Nếu dùng Docker Engine Linux, đặt **Unix socket** theo socket của Docker Engine. Sau khi kết nối, mở trang **Compose** để chọn file và quản lý stack.
+Sau khi kết nối, mở trang **Compose** để chọn file và quản lý stack.
 
 ## Dừng daemon
 

@@ -22,6 +22,18 @@ pub(crate) fn file(
             return Err(format!("unsupported Compose top-level field {key:?}"));
         }
     }
+    for kind in ["configs", "secrets"] {
+        if let Some(resources) = model.get_mut(kind) {
+            for resource in object_mut(resources, kind)?.values_mut() {
+                if let Some(file) = resource.get_mut("file") {
+                    let path = file
+                        .as_str()
+                        .ok_or_else(|| format!("{kind}.file must be a path"))?;
+                    *file = json!(clean_path(&base.join(path)).to_string_lossy());
+                }
+            }
+        }
+    }
     let Some(services) = model.get_mut("services") else {
         return Ok(());
     };

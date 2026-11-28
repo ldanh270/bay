@@ -95,6 +95,64 @@ async fn named_volume_creation_is_idempotent_and_persists_labels() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn deleting_a_volume_removes_read_only_directories() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = tempfile::tempdir().unwrap();
+    let api = router(EngineState {
+        store: Arc::new(Store::open(":memory:").unwrap()),
+        id: "engine-under-test".into(),
+        blobs: rdocker_images::BlobStore::open(root.path().join("blobs")).unwrap(),
+        runtime: Some(
+            rdocker_engine_api::Runtime::open(root.path(), std::env::current_exe().unwrap())
+                .unwrap(),
+        ),
+    });
+    let response = api
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/volumes/create")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"Name":"database"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let volume = json(response).await;
+    let data = std::path::Path::new(volume["Mountpoint"].as_str().unwrap());
+    let nested = data.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("contents"), b"volume data").unwrap();
+    let external = tempfile::tempdir().unwrap();
+    fs::write(external.path().join("contents"), b"external data").unwrap();
+    symlink(external.path(), nested.join("external-link")).unwrap();
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(data, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let response = call(&api, Method::DELETE, "/volumes/database").await;
+    let retired = data.with_file_name("_retired");
+    if retired.exists() {
+        // Let TempDir clean up the fixture even if volume removal failed.
+        fs::set_permissions(&retired, fs::Permissions::from_mode(0o700)).unwrap();
+        let retired_nested = retired.join("nested");
+        if retired_nested.exists() {
+            fs::set_permissions(retired_nested, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(!retired.exists());
+    assert_eq!(
+        fs::read(external.path().join("contents")).unwrap(),
+        b"external data"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn wait_returns_the_first_exit_even_if_the_container_has_started_again() {
     let state = state();
     let store = Arc::clone(&state.store);
@@ -125,6 +183,13 @@ async fn head_ping_advertises_the_linux_api_for_negotiation() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn native_client_namespace_serves_the_rdockerd_version() {
+    let response = request(Method::GET, "/rdocker/v1/version").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json(response).await["Platform"]["Name"], "rdocker");
 }
 
 #[cfg(target_os = "linux")]

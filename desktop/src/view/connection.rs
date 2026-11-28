@@ -37,12 +37,12 @@ fn recovery_hint(error: &str) -> &'static str {
     {
         "Check the selected user's access to the engine socket and try again."
     } else if diagnostic.contains("not found") || diagnostic.contains("no such file") {
-        "Check the rdocker executable, Docker CLI and socket paths in the selected distribution."
+        "Check the rdocker executable and socket paths in the selected distribution."
     } else if diagnostic.contains("daemon")
         || diagnostic.contains("refused")
         || diagnostic.contains("socket")
     {
-        "Start the selected Docker Engine or rdockerd and verify its Unix socket path."
+        "Start rdockerd and verify its Unix socket path."
     } else {
         "Check the engine is running, then verify the connection settings and retry."
     }
@@ -81,9 +81,7 @@ pub(super) fn form(
     card()
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("Connect to rdockerd or a Docker Engine Unix socket.").color(MUTED),
-            );
+            ui.label(RichText::new("Connect to an rdockerd Unix socket.").color(MUTED));
             ui.separator();
             ui.add_enabled_ui(!busy, |ui| {
                 if cfg!(windows) {
@@ -91,7 +89,7 @@ pub(super) fn form(
                         ui,
                         "WSL distribution (optional)",
                         &mut draft.distro,
-                        "rdocker-engine or default when blank",
+                        "rdocker-native or default when blank",
                     );
                     field(
                         ui,
@@ -109,15 +107,9 @@ pub(super) fn form(
                 );
                 field(
                     ui,
-                    "Docker CLI executable (optional)",
-                    &mut draft.docker_cli,
-                    "docker on PATH when blank",
-                );
-                field(
-                    ui,
                     "Unix socket (optional)",
                     &mut draft.socket,
-                    "/run/rdocker-engine/docker.sock",
+                    "/run/rdocker-native/rdocker.sock",
                 );
             });
             if *draft != before {
@@ -165,6 +157,6 @@ mod tests {
     fn offline_guidance_matches_the_relevant_boundary() {
         assert!(recovery_hint("Wsl/E_ACCESSDENIED").contains("WSL 2"));
         assert!(recovery_hint("Permission denied: unix socket").contains("user"));
-        assert!(recovery_hint("Cannot connect to the Docker daemon").contains("Docker Engine"));
+        assert!(recovery_hint("Cannot connect to the rdockerd socket").contains("Start rdockerd"));
     }
 }

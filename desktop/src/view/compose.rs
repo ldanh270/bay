@@ -48,7 +48,6 @@ impl ComposeForm {
         &mut self,
         ui: &mut Ui,
         ready: bool,
-        rdockerd_active: bool,
         target: &str,
         output: Option<(&ComposeProject, &ComposeOutputs)>,
     ) -> Option<(ComposeProject, ComposeOperation)> {
@@ -87,12 +86,6 @@ impl ComposeForm {
                 if verified.is_none() {
                     ui.label(RichText::new("Check project to verify the file and see service status.").color(MUTED));
                 }
-                let capabilities = if rdockerd_active {
-                    "The active rdockerd engine supports image-only services with networking disabled. Build, volumes, ports and health checks require Docker Engine."
-                } else {
-                    "The Rust engine (rdockerd) supports image-only services with networking disabled. Build, volumes, ports and health checks require Docker Engine."
-                };
-                ui.label(RichText::new(capabilities).color(MUTED));
                 let containers_found = verified.is_none_or(|status| !status.containers.is_empty());
                 let mut action = None;
                 ui.horizontal_wrapped(|ui| {
@@ -100,7 +93,7 @@ impl ComposeForm {
                         action = Some(Op::Up);
                     }
                     for (label, operation, available) in [
-                        (Op::BuildUp.label(), Op::BuildUp, !rdockerd_active),
+                        (Op::BuildUp.label(), Op::BuildUp, true),
                         (Op::Status.label(), Op::Status, true),
                         (Op::Logs.label(), Op::Logs, containers_found),
                         (Op::Stop.label(), Op::Stop, can_stop(verified)),
@@ -112,7 +105,6 @@ impl ComposeForm {
                             action = Some(operation);
                         } else if enabled && !available {
                             button.on_disabled_hover_text(match operation {
-                                Op::BuildUp => "Build requires Docker Engine. The active engine is rdockerd.",
                                 Op::Stop => "No active containers in the last check. Refresh for current status.",
                                 _ => "No project containers in the last check. Refresh for current status.",
                             });
@@ -307,24 +299,9 @@ fn show_output(ui: &mut Ui, title: &str, project: &ComposeProject, output: &Comp
         ui.label(RichText::new(details).color(MUTED));
         if failed {
             ui.colored_label(DANGER, "Compose command failed");
-            if compose_plugin_missing(text) {
-                ui.label(if cfg!(windows) {
-                    "Install the Docker Compose plugin in the selected WSL distribution, then try Check project."
-                } else {
-                    "Install the Docker Compose plugin on this Linux host, then try Check project."
-                });
-            }
         }
         command_output(ui, title, text);
     });
-}
-
-fn compose_plugin_missing(error: &str) -> bool {
-    error.lines().any(|line| {
-        line.contains("'compose' is not a docker command")
-            || line.contains("unknown command: docker compose")
-            || line.contains("unknown command \"compose\" for \"docker\"")
-    })
 }
 
 fn project_details(
@@ -487,14 +464,14 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn active_rdockerd_disables_build_and_keeps_image_only_start_available() {
+    fn active_rdockerd_enables_build_and_start() {
         let project = ComposeProject::new("/fixture/compose.yaml", "").unwrap();
         let mut form = ComposeForm::default();
         form.restore(Some(&project));
         let context = egui::Context::default();
         context.enable_accesskit();
         let mut frame = context.run_ui(egui::RawInput::default(), |ui| {
-            assert!(form.show(ui, true, true, "Fixture socket", None).is_none());
+            assert!(form.show(ui, true, "Fixture socket", None).is_none());
         });
         frame.textures_delta.clear();
         let nodes = frame.platform_output.accesskit_update.unwrap().nodes;
@@ -506,7 +483,7 @@ mod tests {
                 .1
                 .is_disabled()
         };
-        assert!(disabled("Build and start"));
+        assert!(!disabled("Build and start"));
         assert!(!disabled("Start services"));
     }
 
@@ -533,14 +510,8 @@ mod tests {
         let mut labels = |outputs: &ComposeOutputs, ready| {
             let mut frame = context.run_ui(egui::RawInput::default(), |ui| {
                 assert!(
-                    form.show(
-                        ui,
-                        ready,
-                        false,
-                        "Fixture socket",
-                        Some((&project, outputs))
-                    )
-                    .is_none()
+                    form.show(ui, ready, "Fixture socket", Some((&project, outputs)))
+                        .is_none()
                 );
             });
             frame.textures_delta.clear();

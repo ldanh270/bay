@@ -2,13 +2,14 @@ use rdocker_runtime::bundle::BindMount;
 use rdocker_state::Store;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::{fs, io, os::unix::fs::symlink, path::Path};
 
 use crate::volumes;
 
 struct ContainerMount {
     bind: BindMount,
     volume: Option<String>,
+    copy: bool,
 }
 
 pub(super) fn resolve(host: &Value, root: &Path, store: &Store) -> Result<Vec<BindMount>, String> {
@@ -22,12 +23,87 @@ pub(super) fn resolve(host: &Value, root: &Path, store: &Store) -> Result<Vec<Bi
         {
             return Err(format!("no such volume: {name}"));
         }
+        if let Some(name) = &mount.volume {
+            volumes::recover(root, name, true).map_err(|error| error.to_string())?;
+        }
         mount
             .bind
             .check_source()
             .map_err(|error| error.to_string())?;
     }
     Ok(parsed.into_iter().map(|mount| mount.bind).collect())
+}
+
+pub(super) fn populate(host: &Value, root: &Path, rootfs: &Path) -> io::Result<()> {
+    let mounts = parse(host, Some(root)).map_err(io::Error::other)?;
+    for mount in mounts {
+        let Some(name) = mount.volume.filter(|_| mount.copy) else {
+            continue;
+        };
+        let _guard = volumes::lock(root, &name)?;
+        let destination = Path::new(mount.bind.source());
+        if fs::read_dir(destination)?.next().transpose()?.is_some() {
+            continue;
+        }
+        let mut source = rootfs.to_path_buf();
+        let mut missing = false;
+        for part in mount
+            .bind
+            .destination()
+            .split('/')
+            .filter(|part| !part.is_empty())
+        {
+            source.push(part);
+            match fs::symlink_metadata(&source) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "volume target overlaps a non-directory in the image",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if missing || fs::read_dir(&source)?.next().transpose()?.is_none() {
+            continue;
+        }
+        let temporary = tempfile::tempdir_in(root.join(&name))?;
+        copy_directory(&source, temporary.path())?;
+        let temporary = temporary.keep();
+        if let Err(error) = fs::rename(&temporary, destination) {
+            let _ = fs::remove_dir_all(temporary);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = target.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            symlink(fs::read_link(entry.path())?, target)?;
+        } else if kind.is_dir() {
+            fs::create_dir(&target)?;
+            copy_directory(&entry.path(), &target)?;
+            fs::set_permissions(&target, entry.metadata()?.permissions())?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), target)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported image file type in volume",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse(host: &Value, root: Option<&Path>) -> Result<Vec<ContainerMount>, String> {
@@ -41,7 +117,11 @@ fn parse(host: &Value, root: Option<&Path>) -> Result<Vec<ContainerMount>, Strin
             _ => return Err("only binds in source:target[:ro|rw] form are supported".into()),
         };
         let bind = BindMount::new(source, target, read_only).map_err(|error| error.to_string())?;
-        binds.push(ContainerMount { bind, volume: None });
+        binds.push(ContainerMount {
+            bind,
+            volume: None,
+            copy: false,
+        });
     }
     for entry in entries(host, "Mounts")? {
         let source = entry["Source"].as_str().ok_or("mount requires Source")?;
@@ -55,23 +135,25 @@ fn parse(host: &Value, root: Option<&Path>) -> Result<Vec<ContainerMount>, Strin
                 check_bind_options(entry)?;
                 let bind =
                     BindMount::new(source, target, read_only).map_err(|error| error.to_string())?;
-                ContainerMount { bind, volume: None }
+                ContainerMount {
+                    bind,
+                    volume: None,
+                    copy: false,
+                }
             }
             Some("volume") => {
                 if !volumes::valid_name(source) {
                     return Err("named volume requires a valid Source".into());
                 }
-                let options = entry["VolumeOptions"]
-                    .as_object()
-                    .ok_or("named volumes require volume-nocopy")?;
-                if options.get("NoCopy").and_then(Value::as_bool) != Some(true)
-                    || options.len() != 1
-                {
-                    return Err(
-                        "named volumes currently require volume-nocopy without other options"
-                            .into(),
-                    );
-                }
+                let no_copy = match &entry["VolumeOptions"] {
+                    Value::Null => false,
+                    Value::Object(options) if options.is_empty() => false,
+                    Value::Object(options) if options.len() == 1 => options
+                        .get("NoCopy")
+                        .and_then(Value::as_bool)
+                        .ok_or("invalid volume NoCopy option")?,
+                    _ => return Err("unsupported volume options".into()),
+                };
                 let root = root.ok_or("volume storage is unavailable")?;
                 let path = volumes::mountpoint(root, source);
                 let host = path.to_str().ok_or("volume path must be UTF-8")?;
@@ -80,6 +162,7 @@ fn parse(host: &Value, root: Option<&Path>) -> Result<Vec<ContainerMount>, Strin
                 ContainerMount {
                     bind,
                     volume: Some(source.into()),
+                    copy: !no_copy,
                 }
             }
             _ => {

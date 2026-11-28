@@ -1,7 +1,9 @@
 mod exec;
 mod filters;
+mod health;
 mod mounts;
 mod names;
+mod networks;
 mod runtime;
 mod stream;
 
@@ -20,6 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, io, sync::Arc, time::Duration};
 
+pub use networks::{run_gateway, run_hook};
 pub use runtime::{Runtime, monitor};
 type Failure = (StatusCode, String);
 
@@ -40,6 +43,7 @@ pub(crate) fn routes() -> Router<EngineState> {
         .route("/exec/{id}/start", post(exec::start))
         .route("/exec/{id}/json", get(exec::inspect))
         .route("/containers/{name}", delete(remove))
+        .merge(networks::routes())
 }
 
 fn failure(status: StatusCode, message: impl Into<String>) -> Failure {
@@ -91,7 +95,7 @@ async fn create(
         Ok(value) => value.clone(),
         Err(error) => return respond(error),
     };
-    let Json(config) = match payload {
+    let Json(mut config) = match payload {
         Ok(value) => value,
         Err(_) => return respond(invalid("invalid container configuration")),
     };
@@ -109,13 +113,18 @@ async fn create(
         }
         Err(message) => return respond(internal(message)),
     };
+    if config["Healthcheck"].is_null()
+        && let Ok(spec) = serde_json::from_str::<Value>(&image.config_json)
+        && !spec["config"]["Healthcheck"].is_null()
+    {
+        config["Healthcheck"] = spec["config"]["Healthcheck"].clone();
+    }
     if let Err(error) = validate_profile(&config, options.platform.as_deref()) {
         return respond(error);
     }
-    let mounts = match mounts::resolve(&config["HostConfig"], &runtime.volume_root(), &state.store)
-    {
-        Ok(mounts) => mounts,
-        Err(error) => return respond(invalid(error)),
+    let network = match networks::RequestedNetwork::resolve(&config) {
+        Ok(network) => network,
+        Err(error) => return respond(error),
     };
     let id = match random_id() {
         Ok(id) => id,
@@ -144,24 +153,39 @@ async fn create(
                 format!("container name {name} is already in use"),
             ));
         }
-        let prepared = runtime
-            .prepare(&id, &state.blobs, &image, &process, read_only, &mounts)
-            .map_err(|error| {
-                failure(
-                    if error.kind() == io::ErrorKind::InvalidInput {
-                        StatusCode::BAD_REQUEST
-                    } else {
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    },
-                    format!("unable to prepare OCI bundle: {error}"),
+        let prepared = (|| {
+            let root = runtime.volume_root();
+            let host = &config["HostConfig"];
+            let mounts = mounts::resolve(host, &root, &state.store).map_err(invalid)?;
+            let endpoint = network
+                .map(|network| network.attach(&state.store, &id))
+                .transpose()?;
+            runtime
+                .prepare(
+                    &id,
+                    &state.blobs,
+                    &image,
+                    &process,
+                    read_only,
+                    &mounts,
+                    endpoint.as_ref(),
                 )
-            })
-            .and_then(|()| {
-                state
-                    .store
-                    .publish_container(&id)
-                    .map_err(|_| internal("unable to publish container"))
-            });
+                .and_then(|()| mounts::populate(host, &root, &runtime.bundle(&id).join("rootfs")))
+                .map_err(|error| {
+                    failure(
+                        if error.kind() == io::ErrorKind::InvalidInput {
+                            StatusCode::BAD_REQUEST
+                        } else {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                        },
+                        format!("unable to prepare OCI bundle: {error}"),
+                    )
+                })?;
+            state
+                .store
+                .publish_container(&id)
+                .map_err(|_| internal("unable to publish container"))
+        })();
         if let Err(error) = prepared {
             let _ = runtime.clear(&id);
             let _ = state.store.release_reservation(&id);
@@ -219,25 +243,8 @@ fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failur
     {
         return Err(unsupported("TTY and stdin are not supported yet"));
     }
-    if config["Healthcheck"]["Test"]
-        .as_array()
-        .and_then(|test| test.first())
-        .is_some_and(|command| command.as_str() != Some("NONE"))
-    {
-        return Err(unsupported("container healthchecks are not supported yet"));
-    }
+    health::parse(&config["Healthcheck"]).map_err(invalid)?;
     let host = &config["HostConfig"];
-    if host["NetworkMode"].as_str() != Some("none") {
-        return Err(unsupported("the current runtime requires --network none"));
-    }
-    if config["NetworkingConfig"]["EndpointsConfig"]
-        .as_object()
-        .is_some_and(|entries| !entries.is_empty())
-    {
-        return Err(unsupported(
-            "custom network endpoints are not supported yet",
-        ));
-    }
     for flag in ["Privileged", "PublishAllPorts", "Init"] {
         if host[flag].as_bool() == Some(true) {
             return Err(unsupported(format!("{flag} is not supported yet")));
@@ -247,7 +254,6 @@ fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failur
         "VolumesFrom",
         "Links",
         "CapAdd",
-        "PortBindings",
         "Devices",
         "DeviceRequests",
         "DeviceCgroupRules",
@@ -534,15 +540,19 @@ async fn list(State(state): State<EngineState>, Query(options): Query<ListOption
     let records: Vec<_> = records.into_iter().filter(|record| all || record.status == "running")
         .filter_map(|record| {
             let config = config(&record);
-            let state = status(&record);
-            if !filters.matches(&config["Labels"], state) {
+            let status = status(&record);
+            if !filters.matches(&config["Labels"], status) {
                 return None;
             }
+            let endpoint = state.store.network_endpoint(&record.id).ok().flatten();
+            let running = status == "running";
+            let health = state.runtime.as_ref().map(|runtime| health::read(&runtime.bundle(&record.id), &config)).unwrap_or_default();
             Some(json!({"Id": record.id, "Names": [format!("/{}", record.name)], "Image": config["Image"],
-                "ImageID": record.image, "Command": command(&config), "Created": record.created,
-                "Labels": config["Labels"], "State": state, "Status": state, "Ports": [],
+                "ImageID": record.image, "Command": command(&config), "Created": record.created, "Health": health["Status"], "ExitCode": record.exit_code,
+                "Labels": config["Labels"], "State": status, "Status": status, "Ports": networks::public_ports(&config, running),
                 "HostConfig": {"NetworkMode": config["HostConfig"]["NetworkMode"]},
-                "NetworkSettings": {"Networks": {}}, "Mounts": mounts::inspect(&config, volume_root.as_deref())}))
+                "NetworkSettings": networks::settings(endpoint, &config["HostConfig"]["PortBindings"], running),
+                "Mounts": mounts::inspect(&config, volume_root.as_deref())}))
         }).collect();
     Json(records).into_response()
 }
@@ -555,10 +565,24 @@ async fn inspect(State(state): State<EngineState>, Path(name): Path<String>) -> 
     let config = config(&record);
     let name = format!("/{}", record.name);
     let volume_root = state.runtime.as_ref().map(Runtime::volume_root);
+    let endpoint = match state.store.network_endpoint(&record.id) {
+        Ok(endpoint) => endpoint,
+        Err(_) => return respond(internal("unable to inspect network endpoint")),
+    };
+    let network = networks::settings(
+        endpoint,
+        &config["HostConfig"]["PortBindings"],
+        record.status == "running",
+    );
+    let health = state
+        .runtime
+        .as_ref()
+        .map(|runtime| health::read(&runtime.bundle(&record.id), &config))
+        .unwrap_or_default();
     Json(json!({"Id": record.id, "Name": name, "Image": record.image, "Config": config,
-        "HostConfig": config["HostConfig"], "NetworkSettings": {"Networks": {}, "Ports": {}}, "Mounts": mounts::inspect(&config, volume_root.as_deref()),
+        "HostConfig": config["HostConfig"], "NetworkSettings": network, "Mounts": mounts::inspect(&config, volume_root.as_deref()),
         "State": {"Status": status(&record), "Running": record.status == "running",
-            "ExitCode": record.exit_code.unwrap_or_default(), "Error": record.runtime_error.unwrap_or_default()}})).into_response()
+            "ExitCode": record.exit_code.unwrap_or_default(), "Error": record.runtime_error.unwrap_or_default(), "Health": health}})).into_response()
 }
 
 fn config(record: &ContainerRecord) -> Value {

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::interpolate::{Environment, interpolate_env};
+use crate::interpolate::{Environment, interpolate, interpolate_env};
 use crate::{normalize, yaml};
 
 #[derive(Default)]
@@ -32,16 +32,29 @@ impl Project {
     }
 
     pub fn service_names(&self) -> impl Iterator<Item = &str> {
+        self.services().map(|(name, _)| name)
+    }
+
+    pub fn services(&self) -> impl Iterator<Item = (&str, &Map<String, Value>)> {
         self.model
             .get("services")
             .and_then(Value::as_object)
             .into_iter()
-            .flat_map(Map::keys)
-            .map(String::as_str)
+            .flat_map(Map::iter)
+            .filter_map(|(name, service)| Some((name.as_str(), service.as_object()?)))
     }
 
     pub fn profiles(&self) -> impl Iterator<Item = &str> {
         self.declared_profiles.iter().map(String::as_str)
+    }
+
+    pub fn resources(&self, kind: &str) -> impl Iterator<Item = (&str, &Map<String, Value>)> {
+        self.model
+            .get(kind)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(Map::iter)
+            .filter_map(|(name, value)| Some((name.as_str(), value.as_object()?)))
     }
 }
 
@@ -63,6 +76,14 @@ impl From<String> for LoadError {
 }
 
 pub fn load_project(request: &LoadRequest) -> Result<Project, LoadError> {
+    load(request, interpolate)
+}
+
+pub fn load_execution_project(request: &LoadRequest) -> Result<Project, LoadError> {
+    load(request, interpolate_env)
+}
+
+fn load(request: &LoadRequest, interpolate: yaml::Interpolator) -> Result<Project, LoadError> {
     let cwd = &request.working_directory;
     let mut environment = request.environment.clone();
     if request.env_files.is_empty() {
@@ -99,13 +120,19 @@ pub fn load_project(request: &LoadRequest) -> Result<Project, LoadError> {
 
     let mut model = Map::new();
     for file in files {
-        let document = load_file(&file, &directory, &environment, &mut Vec::new())?;
+        let document = load_file(
+            &file,
+            &directory,
+            &environment,
+            interpolate,
+            &mut Vec::new(),
+        )?;
         for path in document.replace {
             remove_field(&mut model, &path);
         }
         merge(&mut model, document.fields, false)?;
     }
-    resolve_extends(&mut model, &directory, &environment)?;
+    resolve_extends(&mut model, &directory, &environment, interpolate)?;
     let configured_name = model.remove("name");
     let name = request
         .project_name
@@ -283,6 +310,7 @@ fn load_file(
     file: &Path,
     base: &Path,
     environment: &Environment,
+    interpolate: yaml::Interpolator,
     stack: &mut Vec<PathBuf>,
 ) -> Result<yaml::Document, String> {
     let identity = file
@@ -297,7 +325,7 @@ fn load_file(
     stack.push(identity);
     let content =
         fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
-    let mut document = yaml::parse(&content, environment)
+    let mut document = yaml::parse(&content, environment, interpolate)
         .map_err(|error| format!("{}: {error}", file.display()))?;
     normalize::file(&mut document.fields, base, environment)
         .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -311,7 +339,7 @@ fn load_file(
             let base = file.parent().unwrap_or(base);
             let mut included_env = environment.clone();
             read_env_file(&base.join(".env"), &mut included_env, environment, false)?;
-            let mut included = load_file(&file, base, &included_env, stack)?.fields;
+            let mut included = load_file(&file, base, &included_env, interpolate, stack)?.fields;
             included.remove("name");
             merge(&mut document.fields, included, true)?;
         }
@@ -334,6 +362,7 @@ fn resolve_extends(
     model: &mut Map<String, Value>,
     base: &Path,
     environment: &Environment,
+    interpolate: yaml::Interpolator,
 ) -> Result<(), String> {
     let Some(services) = model.get_mut("services").and_then(Value::as_object_mut) else {
         return Ok(());
@@ -353,6 +382,7 @@ fn resolve_extends(
                 None,
                 base,
                 environment,
+                interpolate,
                 &mut Vec::new(),
             )?);
         }
@@ -366,6 +396,7 @@ fn resolve_service(
     source: Option<&Path>,
     base: &Path,
     environment: &Environment,
+    interpolate: yaml::Interpolator,
     ancestry: &mut Vec<(Option<PathBuf>, String)>,
 ) -> Result<Map<String, Value>, String> {
     let mut service = services
@@ -392,7 +423,7 @@ fn resolve_service(
         let identity = path
             .canonicalize()
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        let imported = load_file(path, base, environment, &mut Vec::new())?;
+        let imported = load_file(path, base, environment, interpolate, &mut Vec::new())?;
         let external = imported
             .fields
             .get("services")
@@ -404,10 +435,19 @@ fn resolve_service(
             Some(&identity),
             base,
             environment,
+            interpolate,
             ancestry,
         )?
     } else {
-        resolve_service(parent, services, source, base, environment, ancestry)?
+        resolve_service(
+            parent,
+            services,
+            source,
+            base,
+            environment,
+            interpolate,
+            ancestry,
+        )?
     };
     ancestry.pop();
     merge(&mut inherited, service, false)?;

@@ -1,9 +1,13 @@
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::ffi::OsString;
+#[cfg(unix)]
 use std::path::PathBuf;
-use std::process::Command;
 
 mod native_compose;
+#[cfg(unix)]
+mod native_engine;
 
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -14,7 +18,8 @@ fn main() {
 
     if let Some(result) = native_compose::config(&args) {
         match result {
-            Ok(config) => println!("{config}"),
+            Ok(config) if !config.is_empty() => println!("{config}"),
+            Ok(_) => {}
             Err(error) => {
                 eprintln!("rdocker: {error}");
                 std::process::exit(1);
@@ -34,48 +39,26 @@ fn main() {
     }
 
     #[cfg(windows)]
-    if ["RDOCKER_HOST", "RDOCKER_DOCKER_CLI"]
-        .iter()
-        .all(|key| env::var_os(key).is_none_or(|value| value.is_empty()))
-    {
-        windows::run(&args);
-    }
-
-    let docker = env::var_os("RDOCKER_DOCKER_CLI").unwrap_or_else(|| "docker".into());
-    let mut client = Command::new(docker);
-    client
-        .env_remove("DOCKER_CONTEXT")
-        .env("DOCKER_HOST", backend())
-        .args(args);
+    windows::run(&args);
 
     #[cfg(unix)]
-    let error = {
-        use std::os::unix::process::CommandExt;
-        client.exec()
-    };
-    #[cfg(not(unix))]
-    let error = match client.status() {
-        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-        Err(error) => error,
-    };
-
-    eprintln!("rdocker: unable to launch the Docker CLI (RDOCKER_DOCKER_CLI): {error}");
-    std::process::exit(if error.kind() == std::io::ErrorKind::NotFound {
-        127
-    } else {
-        126
-    });
+    match native_engine::run(&args) {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(i32::from(code)),
+        Err(error) => {
+            eprintln!("rdocker: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(windows)]
 mod windows;
 
+#[cfg(unix)]
 fn backend() -> OsString {
     if let Some(host) = env::var_os("RDOCKER_HOST").filter(|host| !host.is_empty()) {
         return host;
-    }
-    if cfg!(windows) {
-        return "npipe:////./pipe/rdocker_engine".into();
     }
     let directory = env::var_os("XDG_RUNTIME_DIR")
         .filter(|path| !path.is_empty())

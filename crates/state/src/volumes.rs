@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::Store;
 
@@ -38,6 +38,36 @@ impl Store {
         let connection = self.connection()?;
         let mut statement = connection.prepare(&format!("{VOLUMES} ORDER BY name"))?;
         statement.query_map([], read_volume)?.collect()
+    }
+
+    pub fn remove_local_volume(
+        &self,
+        name: &str,
+        retire: impl FnOnce() -> std::io::Result<()>,
+    ) -> rusqlite::Result<Option<bool>> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1)",
+            [name],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        let in_use = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM containers c, json_each(c.config, '$.HostConfig.Mounts') AS m
+             WHERE c.status <> 'removed' AND json_extract(m.value, '$.Type') = 'volume'
+                AND json_extract(m.value, '$.Source') = ?1)",
+            [name], |row| row.get::<_, bool>(0),
+        )?;
+        if in_use {
+            return Ok(Some(false));
+        }
+        transaction.execute("DELETE FROM volumes WHERE name = ?1", [name])?;
+        retire().map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        transaction.commit()?;
+        Ok(Some(true))
     }
 }
 

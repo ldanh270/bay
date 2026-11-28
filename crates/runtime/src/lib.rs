@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use std::io;
 
 pub mod bundle;
+#[cfg(target_os = "linux")]
+pub mod network;
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]

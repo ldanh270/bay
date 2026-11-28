@@ -14,6 +14,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut path = default_socket();
     let mut data = default_data_root();
     let mut monitor = None;
+    let mut gateway = None;
     while let Some(flag) = args.next() {
         if flag == OsStr::new("--help") {
             println!("Usage: rdockerd [--socket PATH] [--data-root PATH]");
@@ -23,6 +24,24 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             monitor = Some(args.next().ok_or("--monitor requires a container ID")?);
             continue;
         }
+        if flag == OsStr::new("--network-gateway") {
+            gateway = Some(
+                args.next()
+                    .ok_or("--network-gateway requires a network ID")?,
+            );
+            continue;
+        }
+        if flag == OsStr::new("--network-hook") {
+            let address = args.next().ok_or("--network-hook requires an address")?;
+            let interface = args
+                .next()
+                .ok_or("--network-hook requires an interface ID")?;
+            rdocker_engine_api::run_hook(
+                address.to_str().ok_or("invalid hook address")?.parse()?,
+                interface.to_str().ok_or("invalid hook interface")?,
+            )?;
+            return Ok(());
+        }
         let target = match flag.to_str() {
             Some("--socket") => &mut path,
             Some("--data-root") => &mut data,
@@ -31,9 +50,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         *target = PathBuf::from(args.next().ok_or("option requires an absolute path")?);
     }
 
+    private_directory(&data)?;
+    if let Some(id) = gateway {
+        rdocker_engine_api::run_gateway(&data, id.to_str().ok_or("invalid network ID")?).await?;
+        return Ok(());
+    }
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    private_directory(&data)?;
     let store = Arc::new(Store::open(data.join("engine.sqlite3"))?);
     let runtime = rdocker_engine_api::Runtime::open(&data, env::current_exe()?)?;
     if let Some(id) = monitor {

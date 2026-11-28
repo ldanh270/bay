@@ -1,4 +1,4 @@
-//! Docker CLI command mapping and inventory decoding.
+//! rdocker command mapping and inventory decoding.
 
 use crate::compose::{ComposeContainer, ComposeOperation, ComposeProject, ComposeStatus};
 use crate::engine::{Action, Connection, Container, EngineClient, Image, Snapshot};
@@ -56,9 +56,6 @@ impl CliEngine {
         if cfg!(windows) {
             let mut wsl = wsl_command(profile, directory.unwrap_or("/"));
             wsl.args(["--exec", "env"]);
-            if !profile.docker_cli.is_empty() {
-                wsl.arg(format!("RDOCKER_DOCKER_CLI={}", profile.docker_cli));
-            }
             if !profile.socket.is_empty() {
                 wsl.arg(format!("RDOCKER_HOST=unix://{}", profile.socket));
             }
@@ -68,9 +65,6 @@ impl CliEngine {
             let mut local = Command::new(&profile.client);
             if let Some(directory) = directory {
                 local.current_dir(directory);
-            }
-            if !profile.docker_cli.is_empty() {
-                local.env("RDOCKER_DOCKER_CLI", &profile.docker_cli);
             }
             if !profile.socket.is_empty() {
                 local.env("RDOCKER_HOST", format!("unix://{}", profile.socket));
@@ -745,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a disposable Compose project and Docker Engine socket"]
+    #[ignore = "requires a disposable Compose project and rdockerd socket"]
     fn compose_through_desktop_adapter() {
         let connection =
             serde_json::from_str(&std::env::var("RDOCKER_DESKTOP_CONNECTION").unwrap()).unwrap();

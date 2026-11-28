@@ -3,11 +3,13 @@ use super::{
     unsupported,
 };
 use crate::EngineState;
-use axum::Json;
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use hyper::upgrade::Upgraded;
+use axum::{
+    Json,
+    body::{Body, Bytes},
+};
 use hyper_util::rt::TokioIo;
 use rdocker_runtime::{Process, ProcessOptions};
 use rdocker_state::{ExecRecord, Store};
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::process::ExitStatusExt;
 use std::{process::Stdio, sync::Arc, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Child;
 
 #[derive(Deserialize)]
@@ -148,16 +150,26 @@ pub async fn start(
     if options.tty {
         return respond(unsupported("exec TTY is not supported yet"));
     }
-    if !options.detach && upgrade.is_none() {
-        return respond(unsupported(
-            "attached exec requires an upgraded HTTP connection",
-        ));
-    }
-    let (child, config, file) = match spawn(&state, &id) {
+    let (child, config, file) = match spawn(&state, &id).await {
         Ok(process) => process,
         Err(error) => return respond(error),
     };
     let store = state.store;
+    if !options.detach && upgrade.is_none() {
+        let (write, read) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(drive(store, id, child, Some(write), config, file));
+        let chunks = futures_util::stream::try_unfold(read, |mut read| async move {
+            let mut buffer = vec![0; 16 * 1024];
+            let len = read.read(&mut buffer).await?;
+            buffer.truncate(len);
+            Ok::<_, std::io::Error>((len != 0).then_some((Bytes::from(buffer), read)))
+        });
+        return (
+            [(header::CONTENT_TYPE, "application/vnd.docker.raw-stream")],
+            Body::from_stream(chunks),
+        )
+            .into_response();
+    }
     tokio::spawn(async move {
         let socket = if !options.detach {
             match upgrade {
@@ -180,7 +192,7 @@ pub async fn start(
     }
 }
 
-fn spawn(
+async fn spawn(
     state: &EngineState,
     id: &str,
 ) -> Result<(Child, ExecConfig, tempfile::NamedTempFile), Failure> {
@@ -192,6 +204,10 @@ fn spawn(
         .map_err(|_| internal("unable to stage exec process configuration"))?;
     serde_json::to_writer(&mut file, &config.process)
         .map_err(|_| internal("unable to write exec process configuration"))?;
+    let mut command = runtime
+        .exec_command(&state.store, &record.container_id)
+        .await
+        .map_err(|error| internal(format!("unable to prepare OCI exec: {error}")))?;
     if !state
         .store
         .claim_exec(id)
@@ -202,8 +218,7 @@ fn spawn(
             "exec has already started or its container stopped",
         ));
     }
-    match runtime
-        .command()
+    match command
         .arg("exec")
         .arg("--process")
         .arg(file.path())
@@ -226,7 +241,7 @@ async fn drive(
     store: Arc<Store>,
     id: String,
     mut child: Child,
-    mut socket: Option<TokioIo<Upgraded>>,
+    mut socket: Option<impl AsyncWrite + Unpin>,
     config: ExecConfig,
     _process_file: tempfile::NamedTempFile,
 ) {

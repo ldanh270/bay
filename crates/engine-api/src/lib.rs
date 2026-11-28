@@ -8,14 +8,14 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
+mod build;
+#[cfg(target_os = "linux")]
 mod containers;
 mod images;
 #[cfg(target_os = "linux")]
-mod inventory;
-#[cfg(target_os = "linux")]
 mod volumes;
 #[cfg(target_os = "linux")]
-pub use containers::{Runtime, monitor};
+pub use containers::{Runtime, monitor, run_gateway, run_hook};
 
 const API_VERSION: &str = "1.40";
 
@@ -46,13 +46,17 @@ pub fn router(state: EngineState) -> Router {
     let engine = engine
         .route("/images/create", axum::routing::post(images::pull))
         .route("/images/get", get(images::save))
-        .merge(inventory::routes())
         .merge(volumes::routes())
         .merge(containers::routes());
+
+    let native = engine.clone();
+    #[cfg(target_os = "linux")]
+    let native = native.route("/build", axum::routing::post(build::build));
 
     Router::new()
         .merge(engine.clone())
         .nest(&format!("/v{API_VERSION}"), engine)
+        .nest("/rdocker/v1", native)
         .fallback(unknown_route)
         .with_state(state)
 }

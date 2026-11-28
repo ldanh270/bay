@@ -1,12 +1,18 @@
 use rdocker_images::{BlobStore, rootfs::apply_layer};
 use rdocker_runtime::{
     Process,
-    bundle::{BindMount, write_rootless_with_mounts},
+    bundle::{BindMount, NetworkHook, write_rootless_networked, write_rootless_with_mounts},
 };
-use rdocker_state::{ImageRecord, Store};
+use rdocker_state::{EndpointRecord, ImageRecord, Store};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::{
+    fd::AsRawFd,
+    unix::{
+        fs::MetadataExt,
+        process::{CommandExt, ExitStatusExt},
+    },
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use std::{
@@ -17,6 +23,8 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+use super::networks;
 
 const BUFFER_SIZE: usize = 16 * 1024;
 type LifecycleLocks = Mutex<HashMap<String, Weak<AsyncMutex<()>>>>;
@@ -33,6 +41,7 @@ impl Runtime {
     pub fn open(root: &Path, daemon: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(root.join("containers"))?;
         fs::create_dir_all(root.join("oci"))?;
+        fs::create_dir_all(root.join("networks"))?;
         Ok(Self {
             root: root.to_owned(),
             daemon,
@@ -64,6 +73,14 @@ impl Runtime {
         self.root.join("volumes")
     }
 
+    pub(crate) fn build_root(&self) -> PathBuf {
+        self.root.join("builder")
+    }
+
+    pub(crate) fn youki_path(&self) -> &Path {
+        &self.youki
+    }
+
     pub(super) fn prepare(
         &self,
         id: &str,
@@ -72,6 +89,7 @@ impl Runtime {
         process: &Process,
         read_only: bool,
         mounts: &[BindMount],
+        endpoint: Option<&EndpointRecord>,
     ) -> io::Result<()> {
         #[derive(Deserialize)]
         struct Manifest {
@@ -93,6 +111,45 @@ impl Runtime {
             apply_layer(&rootfs, &blobs.path(&layer.digest)?, &layer.media_type)?;
         }
         fs::File::create_new(bundle.join("stream"))?;
+        if let Some(endpoint) = endpoint {
+            if mounts
+                .iter()
+                .any(|mount| matches!(mount.destination(), "/etc" | "/etc/resolv.conf"))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "bind mount overlaps the bridge's /etc/resolv.conf",
+                ));
+            }
+            let resolv = bundle.join("resolv.conf");
+            fs::write(&resolv, format!("nameserver {}\n", networks::GATEWAY))?;
+            let mut with_dns = Vec::new();
+            for mount in mounts {
+                with_dns.push(BindMount::new(
+                    mount.source(),
+                    mount.destination(),
+                    mount.read_only(),
+                )?);
+            }
+            with_dns.push(BindMount::new(
+                resolv
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("invalid resolver path"))?,
+                "/etc/resolv.conf",
+                true,
+            )?);
+            return write_rootless_networked(
+                &bundle,
+                process,
+                read_only,
+                &with_dns,
+                NetworkHook {
+                    daemon: &self.daemon,
+                    interface: &id[..12],
+                    address: endpoint.address,
+                },
+            );
+        }
         // These syscalls take no arguments and read the caller's effective IDs.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
         write_rootless_with_mounts(&bundle, process, uid, gid, read_only, mounts)
@@ -160,6 +217,48 @@ impl Runtime {
         command
     }
 
+    pub(super) async fn exec_command(&self, store: &Store, id: &str) -> io::Result<Command> {
+        if let Some(endpoint) = store.network_endpoint(id).map_err(io::Error::other)? {
+            let command = networks::join_runtime(&self.root, &endpoint).await?;
+            Ok(self.namespace_command(command))
+        } else {
+            let pid = tokio::fs::read_to_string(self.bundle(id).join("pid")).await?;
+            let pid = pid
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|pid| *pid != 0)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid OCI container PID")
+                })?;
+            let namespace = fs::File::open(format!("/proc/{pid}/ns/user"))?;
+            let target = namespace.metadata()?;
+            let current = fs::metadata("/proc/self/ns/user")?;
+            let mut command = self.command();
+            if (target.dev(), target.ino()) != (current.dev(), current.ino()) {
+                // Youki needs capabilities in the container's user namespace before
+                // it joins the PID namespace. The opened fd pins the namespace.
+                unsafe {
+                    command.pre_exec(move || {
+                        if libc::setns(namespace.as_raw_fd(), libc::CLONE_NEWUSER) == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            Ok(command)
+        }
+    }
+
+    fn namespace_command(&self, mut command: Command) -> Command {
+        command
+            .arg(&self.youki)
+            .arg("--root")
+            .arg(self.root.join("oci"));
+        command
+    }
+
     pub(super) async fn signal(&self, id: &str, signal: &str) -> io::Result<()> {
         let mut command = self.command();
         command.args(["kill", id, signal]).kill_on_drop(true);
@@ -184,7 +283,7 @@ pub async fn monitor(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "container is not starting"))?;
     let config: serde_json::Value = serde_json::from_str(&record.config)?;
     let auto_remove = config["HostConfig"]["AutoRemove"].as_bool() == Some(true);
-    let (code, started, mut error) = match run(runtime, store, id).await {
+    let (code, started, mut error) = match run(runtime, store, id, &config).await {
         Ok((code, started, diagnostics)) => (code, started, diagnostics),
         Err(error) => (125, false, Some(error.to_string())),
     };
@@ -211,15 +310,28 @@ async fn run(
     runtime: &Runtime,
     store: &Store,
     id: &str,
+    config: &serde_json::Value,
 ) -> io::Result<(i64, bool, Option<String>)> {
     runtime.delete_oci(id).await?;
     let bundle = runtime.bundle(id);
+    let health = super::health::parse(&config["Healthcheck"]).map_err(io::Error::other)?;
+    super::health::reset(&bundle, health.is_some())?;
     let mut output = tokio::fs::OpenOptions::new()
         .append(true)
         .open(bundle.join("stream"))
         .await?;
-    let mut child = runtime
-        .command()
+    let endpoint = store.network_endpoint(id).map_err(io::Error::other)?;
+    let (mut command, mut relays) = if let Some(endpoint) = endpoint {
+        let command =
+            networks::connect_runtime(&runtime.root, &runtime.daemon, store, &endpoint).await?;
+        let command = runtime.namespace_command(command);
+        let ports = networks::ports(config).map_err(|(_, message)| io::Error::other(message))?;
+        let relays = networks::publish(&runtime.root, &endpoint, &ports)?;
+        (command, Some(relays))
+    } else {
+        (runtime.command(), None)
+    };
+    let mut child = command
         .arg("run")
         .arg("--bundle")
         .arg(&bundle)
@@ -278,6 +390,11 @@ async fn run(
             )
         })?;
         store.mark_running(id).map_err(io::Error::other)?;
+        if let Some(check) = health
+            && let Err(error) = check.watch(runtime, store, id).await
+        {
+            eprintln!("rdockerd: healthcheck for {id} failed: {error}");
+        }
         std::future::pending::<io::Result<()>>().await
     };
     let transfer = tokio::select! {
@@ -287,9 +404,16 @@ async fn run(
     if let Err(error) = transfer {
         let _ = runtime.signal(id, "KILL").await;
         let _ = child.kill().await;
+        if let Some(relays) = relays.as_mut() {
+            relays.shutdown().await;
+        }
         return Err(error);
     }
-    let status = child.wait().await?;
+    let status = child.wait().await;
+    if let Some(relays) = relays.as_mut() {
+        relays.shutdown().await;
+    }
+    let status = status?;
     let started = runtime.ready(id);
     let code = i64::from(
         status

@@ -9,27 +9,27 @@ SetCompressor /SOLID lzma
 !include nsDialogs.nsh
 
 !ifdef QA_BUILD
-  !define PRODUCT "rdocker Desktop QA"
-  !define DISTRO "rdocker-installer-qa"
+  !define PRODUCT "rdocker Desktop Native QA"
+  !define DISTRO "rdocker-native-installer-qa"
   !define ENGINE_DIR "$INSTDIR\engine"
   !define ENGINE_FLAGS "-ExistingWslOnly"
-  !define PATH_FLAGS '-RegistryKey "Software\rdocker\InstallerQA\Environment"'
+  !define PATH_FLAGS '-RegistryKey "Software\rdocker\InstallerNativeQA\Environment"'
 !else
-  !define PRODUCT "rdocker Desktop"
-  !define DISTRO "rdocker-engine"
-  !define ENGINE_DIR "$LOCALAPPDATA\rdocker\engine"
+  !define PRODUCT "rdocker Desktop Native"
+  !define DISTRO "rdocker-native"
+  !define ENGINE_DIR "$LOCALAPPDATA\rdocker\native-engine"
   !define ENGINE_FLAGS ""
   !define PATH_FLAGS ""
 !endif
 
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\rdocker"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\rdocker-native"
 Name "${PRODUCT}"
 OutFile "${SETUP_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 ShowInstDetails show
 Var PathStatus
 
-!define MUI_WELCOMEPAGE_TEXT "Setup creates a private WSL 2 distribution for Docker Engine, Compose and Buildx. The first installation needs an internet connection. Windows may request administrator access to enable WSL."
+!define MUI_WELCOMEPAGE_TEXT "Setup creates a private WSL 2 distribution for rdocker, rdockerd and Youki. The first installation needs an internet connection. Windows may request administrator access to enable WSL."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -71,13 +71,16 @@ Function ShowEngineSetupError
       StrCpy $2 "Setup could not use the existing '${DISTRO}' WSL distribution. Check the registered location in the log. Back up the existing distribution before moving it or changing its registration."
       ${Break}
     ${Case} 26
-      StrCpy $2 "Docker Engine, Compose or Buildx could not be configured. Check the log for the failing package or WSL command, then rerun Setup."
+      StrCpy $2 "rdockerd or Youki could not be configured. Check the log for the failing package or WSL command, then rerun Setup."
       ${Break}
     ${Case} 27
-      StrCpy $2 "The private Docker Engine did not start. Check the service error in the log, then rerun Setup."
+      StrCpy $2 "The private rdocker engine did not start. Check the service error in the log, then rerun Setup."
       ${Break}
     ${Case} 28
       StrCpy $2 "Setup could not save the Desktop and CLI connection settings. Check that you can write to the install folder, then rerun Setup."
+      ${Break}
+    ${Case} 29
+      StrCpy $2 "The selected install folder is already assigned to another rdocker distribution. Choose a separate folder for ${PRODUCT}."
       ${Break}
     ${Default}
       StrCpy $2 "Setup could not prepare the private WSL engine. Check the setup details, then rerun Setup."
@@ -130,10 +133,15 @@ Section "rdocker Desktop"
   File "Install-Engine.ps1"
   File "configure-engine.sh"
   File "managed-client.sh"
-  File "rdocker-engine.service"
-  File "rdocker-engine.conf"
+  File "rdocker-native.service"
+  File "rdocker-native-runtime.conf"
+  File "rdocker-native-user.conf"
+  File "rdocker-native-dbus.conf"
   File "start-engine.sh"
   File /oname=rdocker-linux "${LINUX_CLIENT}"
+  File /oname=rdockerd-linux "${LINUX_DAEMON}"
+  File /oname=youki "${YOUKI}"
+  File /oname=youki-LICENSE "${YOUKI_LICENSE}"
 
   StrCpy $0 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   IfFileExists "$0" +2
@@ -155,13 +163,14 @@ Section "rdocker Desktop"
   SetOutPath "$INSTDIR"
   File /oname=rdocker-desktop.exe "${WINDOWS_APP}"
   File /oname=rdocker.exe "${WINDOWS_CLIENT}"
+  File /oname=youki-LICENSE "${YOUKI_LICENSE}"
   File "Open-rdocker-PowerShell.cmd"
   File "Update-UserPath.ps1"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   !ifndef QA_BUILD
     DetailPrint "Register Start menu shortcuts and Installed apps"
-    CreateShortcut "$SMPROGRAMS\rdocker Desktop.lnk" "$INSTDIR\rdocker-desktop.exe"
-    CreateShortcut "$SMPROGRAMS\rdocker PowerShell.lnk" "$INSTDIR\Open-rdocker-PowerShell.cmd"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\rdocker-desktop.exe"
+    CreateShortcut "$SMPROGRAMS\rdocker PowerShell Native.lnk" "$INSTDIR\Open-rdocker-PowerShell.cmd"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\rdocker-desktop.exe"
@@ -171,16 +180,16 @@ Section "rdocker Desktop"
   !endif
 
   DetailPrint "Add the Windows CLI to your user PATH"
-  nsExec::ExecToLog '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-UserPath.ps1" -InstallDirectory "$INSTDIR" ${PATH_FLAGS}'
+  nsExec::ExecToLog '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-UserPath.ps1" -InstallDirectory "$INSTDIR" -Prepend ${PATH_FLAGS}'
   Pop $1
   ${If} $1 == "0"
     !ifndef QA_BUILD
       SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
     !endif
-    StrCpy $PathStatus "Open rdocker PowerShell from the Start menu, or open a new terminal application to run rdocker in your usual shell."
+    StrCpy $PathStatus "Open rdocker PowerShell Native from the Start menu, or open a new terminal application to run rdocker in your usual shell."
   ${Else}
     DetailPrint "Windows PATH could not be updated ($1). The desktop and the rdocker PowerShell launcher are available."
-    StrCpy $PathStatus "Windows PATH could not be updated. Open rdocker PowerShell from the Start menu or run Open-rdocker-PowerShell.cmd in the install folder. See setup.log and rerun Setup to retry."
+    StrCpy $PathStatus "Windows PATH could not be updated. Open rdocker PowerShell Native from the Start menu or run Open-rdocker-PowerShell.cmd in the install folder. See setup.log and rerun Setup to retry."
   ${EndIf}
 SectionEnd
 
@@ -197,14 +206,15 @@ Section "Uninstall"
   ${EndIf}
   !ifndef QA_BUILD
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
-    Delete "$SMPROGRAMS\rdocker Desktop.lnk"
-    Delete "$SMPROGRAMS\rdocker PowerShell.lnk"
+    Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+    Delete "$SMPROGRAMS\rdocker PowerShell Native.lnk"
     DeleteRegKey HKCU "${UNINSTALL_KEY}"
   !endif
   Delete "$INSTDIR\rdocker-desktop.exe"
   Delete "$INSTDIR\Open-rdocker-PowerShell.cmd"
   Delete "$INSTDIR\Update-UserPath.ps1"
   Delete "$INSTDIR\rdocker.exe"
+  Delete "$INSTDIR\youki-LICENSE"
   Delete "$INSTDIR\rdocker.wsl-distro"
   Delete "$INSTDIR\rdocker-desktop.connection.json"
   Delete "$INSTDIR\setup.log"

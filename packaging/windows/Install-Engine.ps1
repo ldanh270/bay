@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$InstallDirectory,
     [Parameter(Mandatory)][string]$EngineDirectory,
-    [Parameter(Mandatory)][ValidatePattern('^rdocker-[a-z0-9-]+$')][string]$Distribution,
+    [Parameter(Mandatory)][ValidatePattern('^rdocker-native(?:-[a-z0-9-]+)?$')][string]$Distribution,
     [switch]$ExistingWslOnly
 )
 
@@ -13,6 +13,7 @@ $registrationKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 $rootfsUrl = 'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'
 $rootfsSha256 = 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'
 $profilePath = Join-Path $InstallDirectory 'rdocker-desktop.connection.json'
+$distributionMarker = Join-Path $InstallDirectory 'rdocker.wsl-distro'
 $logPath = Join-Path $InstallDirectory 'setup.log'
 
 function Get-WslDistribution {
@@ -66,6 +67,12 @@ function Set-SetupStage([int]$FailureCode, [string]$Name) {
 # The installer uses these exit codes to show stage-specific recovery steps.
 $transcriptStarted = $false
 try {
+    Set-SetupStage 29 'Check the installation folder for another rdocker profile'
+    if ((Test-Path -LiteralPath $distributionMarker -PathType Leaf) -and
+        ([IO.File]::ReadAllText($distributionMarker).Trim() -ne $Distribution)) {
+        throw 'The selected folder already belongs to another rdocker installation.'
+    }
+
     Set-SetupStage 20 'Create the setup log'
     New-Item -ItemType Directory -Force -Path $InstallDirectory | Out-Null
     Start-Transcript -LiteralPath $logPath -Append | Out-Null
@@ -106,25 +113,24 @@ try {
     Set-SetupStage 25 "Check the location of the WSL distribution '$Distribution'"
     Assert-EngineDirectory $registration
 
-    Set-SetupStage 26 'Configure Docker Engine, Compose and Buildx'
-    & $wsl --distribution $Distribution --user root --cd / --exec test -f /var/lib/rdocker/engine-configured
-    $configured = $LASTEXITCODE -eq 0
-    if (!$configured) {
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://download.docker.com/linux/ubuntu/gpg' `
-            -OutFile (Join-Path $PSScriptRoot 'docker.asc') -TimeoutSec 60
-    }
+    Set-SetupStage 26 'Configure rdockerd and Youki'
     Invoke-Wsl @('--distribution', $Distribution, '--user', 'root', '--cd', $PSScriptRoot, `
         '--exec', '/bin/sh', './configure-engine.sh')
-    & $wsl --distribution $Distribution --user root --cd / --exec test -d /run/systemd/system
+    & $wsl --distribution $Distribution --user root --cd / --exec mountpoint -q /run/rdocker-native
     if ($LASTEXITCODE -ne 0) { Invoke-Wsl @('--terminate', $Distribution) }
 
-    Set-SetupStage 27 'Start and check the private Docker Engine'
+    Set-SetupStage 27 'Start and check the private rdocker engine'
     Invoke-Wsl @('--distribution', $Distribution, '--user', 'root', '--cd', $PSScriptRoot, `
         '--exec', '/bin/sh', './start-engine.sh')
     Set-SetupStage 28 'Save the Desktop and CLI connection settings'
-    $profile = @{ distro = $Distribution; user = 'rdocker'; client = '/usr/local/bin/rdocker'; socket = '/run/rdocker-engine/docker.sock' }
+    $profile = @{
+        distro = $Distribution
+        user = 'rdocker'
+        client = '/usr/local/bin/rdocker'
+        socket = '/run/rdocker-native/rdocker.sock'
+    }
     [IO.File]::WriteAllText($profilePath, ($profile | ConvertTo-Json))
-    [IO.File]::WriteAllText((Join-Path $InstallDirectory 'rdocker.wsl-distro'), $Distribution)
+    [IO.File]::WriteAllText($distributionMarker, $Distribution)
 } catch {
     Write-Host "Setup failed at '$stageName': $($_.Exception.Message)"
     exit $stageFailureCode

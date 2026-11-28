@@ -3,7 +3,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+mod networks;
 mod volumes;
+pub use networks::{AttachNetwork, EndpointRecord, NetworkRecord, RemoveNetwork};
 pub use volumes::VolumeRecord;
 
 pub struct Store {
@@ -93,6 +95,18 @@ impl Store {
                  labels_json TEXT NOT NULL,
                  created INTEGER NOT NULL DEFAULT (unixepoch())
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS networks (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL UNIQUE,
+                 labels_json TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS network_endpoints (
+                 container_id TEXT PRIMARY KEY REFERENCES containers(id) ON DELETE CASCADE,
+                 network_id TEXT NOT NULL REFERENCES networks(id) ON DELETE CASCADE,
+                 address INTEGER NOT NULL CHECK(address BETWEEN 2 AND 254),
+                 aliases_json TEXT NOT NULL
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS network_endpoints_network ON network_endpoints(network_id);
              CREATE TABLE IF NOT EXISTS image_refs (
                  reference TEXT PRIMARY KEY,
                  id TEXT NOT NULL,

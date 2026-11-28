@@ -34,7 +34,7 @@ fn managed_profile() -> Option<Connection> {
             return None;
         }
         let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-        installed_profile(&local.join("Programs/rdocker Desktop/rdocker-desktop.exe"))
+        installed_profile(&local.join("Programs/rdocker Desktop Native/rdocker-desktop.exe"))
     })
 }
 
@@ -52,6 +52,11 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     let _managed_session = installed
         .as_ref()
+        .filter(|profile| {
+            connection
+                .as_ref()
+                .is_none_or(|selected| selected == *profile)
+        })
         .and_then(|profile| cli::hold_wsl_session(profile).ok());
     if std::env::args().nth(1).as_deref() == Some("--check") {
         match cli::CliEngine::new(connection.or(installed).unwrap_or_default()).snapshot() {
@@ -68,10 +73,18 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1150.0, 730.0])
+        .with_min_inner_size([800.0, 540.0]);
+    if cfg!(windows)
+        && installed
+            .as_ref()
+            .is_some_and(|profile| profile.distro.starts_with("rdocker-native"))
+    {
+        viewport = viewport.with_app_id("rdocker Desktop Native");
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1150.0, 730.0])
-            .with_min_inner_size([800.0, 540.0]),
+        viewport,
         persistence_path: std::env::var_os("RDOCKER_DESKTOP_STORAGE")
             .filter(|path| !path.is_empty())
             .map(std::path::PathBuf::from),
@@ -100,13 +113,13 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("rdocker-profile-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("rdocker-desktop.connection.json"), r#"{"distro":"rdocker-engine","client":"/usr/local/bin/rdocker","socket":"/var/run/docker.sock"}"#).unwrap();
+        std::fs::write(directory.join("rdocker-desktop.connection.json"), r#"{"distro":"rdocker-native","client":"/usr/local/bin/rdocker","socket":"/run/rdocker-native/rdocker.sock"}"#).unwrap();
 
         let profile = installed_profile(&directory.join("rdocker-desktop.exe")).unwrap();
         std::fs::remove_file(directory.join("rdocker-desktop.connection.json")).unwrap();
         std::fs::remove_dir(directory).unwrap();
 
-        assert_eq!(profile.distro, "rdocker-engine");
-        assert_eq!(profile.socket, "/var/run/docker.sock");
+        assert_eq!(profile.distro, "rdocker-native");
+        assert_eq!(profile.socket, "/run/rdocker-native/rdocker.sock");
     }
 }

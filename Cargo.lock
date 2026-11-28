@@ -1158,7 +1158,32 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 name = "rdocker"
 version = "0.1.0"
 dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "rdocker-compose",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "rdocker-builder"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "libc",
+ "rdocker-images",
+ "rdocker-runtime",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1183,6 +1208,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "oci-spec",
+ "rdocker-builder",
  "rdocker-images",
  "rdocker-runtime",
  "rdocker-state",

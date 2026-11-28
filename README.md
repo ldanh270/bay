@@ -1,10 +1,10 @@
 # rdocker
 
-rdocker là engine container thử nghiệm viết bằng Rust, dùng Docker CLI chính thức làm giao diện dòng lệnh và Youki làm OCI runtime. Desktop app dùng Rust, egui và kết nối tới daemon Linux qua CLI.
+rdocker là engine container Linux thử nghiệm. CLI, Desktop, bộ điều phối Compose, builder và daemon `rdockerd` dùng Rust. Daemon dùng Youki làm OCI runtime. Trên Windows, Desktop và CLI kết nối tới daemon trong WSL 2.
 
-Desktop và CLI có thể kết nối Docker Engine Linux qua socket được chọn để chạy Compose với mạng bridge, volume, healthcheck, Dockerfile build và log trực tiếp. Trang **Compose** trong desktop quản lý các project từ file trên Linux hoặc WSL 2. [Cấu hình Docker Compose](docs/usage.md#docker-compose)
+CLI và Desktop dùng chung engine để chạy project từ `compose.yaml` và Dockerfile. Repo hỗ trợ build nhiều stage, bind mount, named volume và mạng bridge IPv4 trong phạm vi hiện tại. [Sử dụng Compose](docs/usage.md#docker-compose)
 
-Daemon Rust `rdockerd` dùng Youki và hỗ trợ profile rootless với `--network none`. Các project Compose trên daemon này cần image có sẵn hoặc pull từ registry và phải đặt `network_mode: none` trên từng service. Xem [ma trận hỗ trợ](docs/usage.md#phạm-vi-hỗ-trợ).
+Xem [ma trận hỗ trợ](docs/usage.md#phạm-vi-hỗ-trợ) để kiểm tra các tính năng project cần trước khi chuyển dữ liệu.
 
 ## Bắt đầu
 

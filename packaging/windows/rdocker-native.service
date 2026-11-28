@@ -1,0 +1,20 @@
+[Unit]
+Description=rdocker managed rootless engine
+Requires=dbus.service
+After=dbus.service
+
+[Service]
+Type=exec
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/rdocker-native/bus
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=RDOCKER_YOUKI=/usr/local/libexec/youki
+Environment=RDOCKER_SLIRP4NETNS=/usr/bin/slirp4netns
+ExecStartPre=/usr/bin/rm -f /run/rdocker-native/rdocker.sock
+ExecStart=/usr/local/libexec/rdockerd --socket /run/rdocker-native/rdocker.sock --data-root %h/.local/state/rdocker-native
+Restart=on-failure
+RestartSec=2s
+Delegate=yes
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

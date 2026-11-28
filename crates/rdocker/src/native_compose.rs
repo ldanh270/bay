@@ -5,17 +5,26 @@ use std::path::PathBuf;
 use rdocker_compose::{LoadRequest, load_project};
 
 pub fn config(args: &[OsString]) -> Option<Result<String, String>> {
-    if env::var_os("RDOCKER_NATIVE_COMPOSE").as_deref() != Some("1".as_ref())
-        || args.first()? != "compose"
-    {
+    if args.first()? != "compose" {
         return None;
     }
+    let (options, command) = split_options(&args[1..])?;
+    if command.first()? != "config" {
+        return None;
+    }
+    Some(render_config(options, &command[1..]))
+}
+
+type Options<'a> = Vec<(&'a str, OsString)>;
+
+pub fn split_options(args: &[OsString]) -> Option<(Options<'_>, &[OsString])> {
     let mut options = Vec::new();
-    let mut args = args[1..].iter();
+    let mut cursor = args.iter();
     loop {
-        let arg = args.next()?.to_str()?;
-        if arg == "config" {
-            break;
+        let rest = cursor.as_slice();
+        let arg = cursor.next()?.to_str()?;
+        if !arg.starts_with('-') {
+            return Some((options, rest));
         }
         let (flag, inline) = arg
             .split_once('=')
@@ -29,18 +38,18 @@ pub fn config(args: &[OsString]) -> Option<Result<String, String>> {
                 | "--project-name"
                 | "--profile"
                 | "--progress"
+                | "--ansi"
         ) {
             return None;
         }
         let value = inline
             .map(OsString::from)
-            .or_else(|| args.next().cloned())?;
+            .or_else(|| cursor.next().cloned())?;
         options.push((flag, value));
     }
-    Some(render_config(options, args.as_slice()))
 }
 
-fn render_config(options: Vec<(&str, OsString)>, output: &[OsString]) -> Result<String, String> {
+pub fn load_request(options: Options<'_>) -> Result<LoadRequest, String> {
     let mut request = LoadRequest {
         working_directory: env::current_dir().map_err(|error| error.to_string())?,
         environment: env::vars_os()
@@ -60,12 +69,17 @@ fn render_config(options: Vec<(&str, OsString)>, output: &[OsString]) -> Result<
             "--profile" => request
                 .profiles
                 .push(value.into_string().map_err(|_| "invalid profile")?),
-            "--progress" => {}
+            "--progress" | "--ansi" => {}
             other => return Err(format!("unsupported native Compose option {other}")),
         }
     }
-    let project = load_project(&request).map_err(|error| error.to_string())?;
+    Ok(request)
+}
+
+fn render_config(options: Options<'_>, output: &[OsString]) -> Result<String, String> {
+    let project = load_project(&load_request(options)?).map_err(|error| error.to_string())?;
     match output {
+        [flag] if flag == "--quiet" || flag == "-q" => Ok(String::new()),
         [flag] if flag == "--services" => {
             Ok(project.service_names().collect::<Vec<_>>().join("\n"))
         }

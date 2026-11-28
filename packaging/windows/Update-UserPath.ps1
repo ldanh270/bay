@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$InstallDirectory,
-    [ValidateSet('Environment', 'Software\rdocker\InstallerQA\Environment')]
+    [ValidateSet('Environment', 'Software\rdocker\InstallerNativeQA\Environment')]
     [string]$RegistryKey = 'Environment',
+    [switch]$Prepend,
     [switch]$Remove
 )
 
@@ -24,7 +25,7 @@ try {
         }
         Remove-Item -LiteralPath $marker
     } elseif ($entries -inotcontains $directory) {
-        $updated = if ($path) { "$path;$directory" } else { $directory }
+        $updated = if (!$path) { $directory } elseif ($Prepend) { "$directory;$path" } else { "$path;$directory" }
         [IO.File]::WriteAllText($marker, '')
         try {
             $key.SetValue('Path', $updated, $kind)

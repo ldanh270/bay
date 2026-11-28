@@ -23,7 +23,7 @@ Quy trình tạo và cài file Windows `Setup.exe` nằm trong [tài liệu cài
 
 ## Tích hợp Linux
 
-Các script tạo state và socket tạm, khởi chạy daemon rồi dọn fixture. Cần Docker CLI Linux trong `PATH` hoặc `RDOCKER_DOCKER_CLI`. Từ root repo sau khi build:
+Các script tạo state và socket tạm, khởi chạy `rdockerd` rồi dọn fixture. Dùng Youki thật cho bài chạy container. Từ root repo sau khi build:
 
 ```sh
 sh tests/compat/engine-unix.sh
@@ -31,37 +31,37 @@ export RDOCKER_TEST_IMAGE='alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaa
 RDOCKER_TEST_EXPORT=1 sh tests/compat/engine-unix.sh
 RDOCKER_TEST_STOP=1 RDOCKER_TEST_CONTAINER_RESTART=1 RDOCKER_TEST_RESTART=1 sh tests/compat/run-unix.sh
 sh tests/compat/compose-unix.sh
+sh tests/compat/network-unix.sh
+RDOCKER_TEST_BUILD_MOUNTS=1 sh tests/compat/native-build-unix.sh
+sh tests/compat/native-compose-stack-unix.sh
 ```
 
 `engine-unix.sh` kiểm tra socket, version, info và engine ID qua restart. Khi có `RDOCKER_TEST_IMAGE`, script pull và kiểm tra image. `RDOCKER_TEST_EXPORT=1` cần Python 3 và kiểm tra archive, tag và lỗi image thiếu. `run-unix.sh` cần image theo digest, Youki và rootless cgroup setup phù hợp.
 
 Các cờ bổ sung của `run-unix.sh` gồm `RDOCKER_TEST_EXEC=1` để thử exec, `RDOCKER_TEST_START_FAILURE=1` để kiểm tra lỗi startup dự kiến, và `RDOCKER_TEST_FIXTURE_FAILURE=1` khi dùng runtime double `tests/compat/youki-fixture.sh`. Runtime double không chạy tiến trình trong OCI container.
 
-`compose-unix.sh` cần plugin Docker Compose và Youki thật. Bài test chạy hai project trên một daemon tạm, kiểm tra chọn đúng service, chạy lại `up` giữ nguyên ID, recreate khôi phục tên chuẩn và `down` giữ nguyên project còn lại.
+`compose-unix.sh` chạy hai project qua CLI Rust, kiểm tra chọn đúng service, `up` giữ nguyên ID, recreate khôi phục tên chuẩn và `down` chỉ dọn project được chọn.
 
-### Kiểm thử Compose với Docker Engine Linux
+### Đối chiếu Compose và kiểm thử Desktop
 
-Đường thử nghiệm Rust đọc cấu hình Compose ngay trên máy đang chạy CLI. Trong PowerShell, bật bằng `$env:RDOCKER_NATIVE_COMPOSE = '1'` và chạy `rdocker compose -f compose.yaml config --format json`. Có thể dùng `config --services` và `config --profiles`. Đường này hỗ trợ các fixture cục bộ trong bài kiểm thử bên dưới. Nó báo lỗi cho `env_file.format` và include dạng dài. Các lệnh quản lý project và build tiếp tục dùng backend hiện tại.
-
-So sánh mô hình cấu hình với Docker Compose 5.5.1. Bài kiểm thử cấu hình chạy được khi Docker daemon đang tắt.
+Để đối chiếu cấu hình với Docker Compose 5.5.1, chạy lệnh sau. Docker CLI chỉ dùng làm bản tham chiếu cho phép so sánh.
 
 ```powershell
 cargo build --locked -p rdocker
-$env:RDOCKER_NATIVE_COMPOSE = '1'
 python tests/compat/smoke.py --level config --client target/debug/rdocker.exe --reference-client docker
 ```
 
-Chạy trong Linux hoặc distro WSL kiểm thử với Docker Engine, Compose và Buildx. Dùng một daemon hoặc socket dành cho kiểm thử. Thay `RDOCKER_HOST` bằng socket cần kiểm tra và chạy từ root repo:
+`native-compose-stack-unix.sh` chạy `smoke.py --level build` bằng daemon và socket tạm trong Linux/WSL. Muốn chạy `smoke.py` trên một daemon kiểm thử đã khởi động, đặt `RDOCKER_HOST` theo Unix socket và tải image đã ghim trong script:
 
 ```sh
-export RDOCKER_HOST=unix:///path/to/test/docker.sock
+export RDOCKER_HOST=unix:///path/to/test/rdocker.sock
 target/debug/rdocker pull "$RDOCKER_TEST_IMAGE"
 python3 tests/compat/smoke.py --client target/debug/rdocker --level build
 ```
 
 Bài test kiểm tra merge và nội suy cấu hình, DNS và HTTP giữa hai service trên bridge, healthcheck, `exec`, `logs --follow`, dữ liệu volume qua `down` và `up`, xóa volume thuộc project và chạy image từ Dockerfile nhiều stage. Script dùng tên project riêng và dọn tài nguyên đã tạo.
 
-Desktop có test adapter thực tế dùng chung fixture `tests/compat/compose/build.yaml`. Đặt `RDOCKER_DESKTOP_CONNECTION` thành JSON của profile test và `RDOCKER_TEST_COMPOSE_FILE` thành đường dẫn Linux tuyệt đối tới fixture. Trên Windows, profile phải chọn distro test có plugin và socket đã cấu hình. Chạy từ root repo:
+Desktop có test adapter thực tế dùng chung fixture `tests/compat/compose/build.yaml`. Đặt `RDOCKER_DESKTOP_CONNECTION` thành JSON của profile test và `RDOCKER_TEST_COMPOSE_FILE` thành đường dẫn Linux tuyệt đối tới fixture. Trên Windows, chọn profile của distro test có `rdockerd`. Chạy từ root repo:
 
 ```sh
 cargo test --manifest-path desktop/Cargo.toml --locked compose_through_desktop_adapter -- --ignored

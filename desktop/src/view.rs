@@ -370,15 +370,7 @@ impl Desktop {
                     .map(|outputs| (project, outputs))
             });
             let target = connection::description(&self.connection);
-            let rdockerd_active = self
-                .dashboard
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.engine_name.eq_ignore_ascii_case("rdocker"));
-            if let Some((project, operation)) =
-                self.compose
-                    .show(ui, ready, rdockerd_active, &target, outputs)
-            {
+            if let Some((project, operation)) = self.compose.show(ui, ready, &target, outputs) {
                 self.start_compose(project, operation);
             }
             if !self.dashboard.online && !busy {

@@ -1,21 +1,27 @@
 use saphyr::{LoadableYamlNode, Scalar, Yaml};
 use serde_json::{Map, Number, Value};
 
-use crate::interpolate::{Environment, interpolate};
+use crate::interpolate::Environment;
+
+pub(crate) type Interpolator = fn(&str, &Environment) -> Result<String, String>;
 
 pub(crate) struct Document {
     pub fields: Map<String, Value>,
     pub replace: Vec<Vec<String>>,
 }
 
-pub(crate) fn parse(source: &str, environment: &Environment) -> Result<Document, String> {
+pub(crate) fn parse(
+    source: &str,
+    environment: &Environment,
+    interpolate: Interpolator,
+) -> Result<Document, String> {
     let mut documents = Yaml::load_from_str(source).map_err(|error| error.to_string())?;
     let [document] = documents.as_mut_slice() else {
         return Err("expected one YAML document".into());
     };
     let mut replace = Vec::new();
     strip_merge_tags(document, &mut Vec::new(), &mut replace)?;
-    let Value::Object(fields) = convert(document, environment, 0)? else {
+    let Value::Object(fields) = convert(document, environment, interpolate, 0)? else {
         return Err("expected a mapping at the top level of the Compose file".into());
     };
     Ok(Document { fields, replace })
@@ -60,7 +66,12 @@ fn strip_merge_tags<'a>(
     Ok(())
 }
 
-fn convert(node: &Yaml<'_>, environment: &Environment, depth: usize) -> Result<Value, String> {
+fn convert(
+    node: &Yaml<'_>,
+    environment: &Environment,
+    interpolate: Interpolator,
+    depth: usize,
+) -> Result<Value, String> {
     if depth > 128 {
         return Err("Compose YAML is nested too deeply".into());
     }
@@ -74,7 +85,7 @@ fn convert(node: &Yaml<'_>, environment: &Environment, depth: usize) -> Result<V
         Yaml::Value(Scalar::String(value)) => interpolate(value, environment).map(Value::String),
         Yaml::Sequence(items) => items
             .iter()
-            .map(|item| convert(item, environment, depth + 1))
+            .map(|item| convert(item, environment, interpolate, depth + 1))
             .collect(),
         Yaml::Mapping(fields) => {
             let mut mapping = Map::new();
@@ -85,7 +96,7 @@ fn convert(node: &Yaml<'_>, environment: &Environment, depth: usize) -> Result<V
                     Yaml::Value(Scalar::Integer(key)) => key.to_string(),
                     _ => return Err("Compose field names must be scalar strings".into()),
                 };
-                let value = convert(value, environment, depth + 1)?;
+                let value = convert(value, environment, interpolate, depth + 1)?;
                 if mapping.insert(key.clone(), value).is_some() {
                     return Err(format!("duplicate Compose field {key:?}"));
                 }

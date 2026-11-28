@@ -13,8 +13,6 @@ pub struct Connection {
     pub user: String,
     /// `rdocker` executable name or absolute path on the engine host.
     pub client: String,
-    /// Optional override for the Docker CLI launched by `rdocker`.
-    pub docker_cli: String,
     /// Absolute Unix socket path. An empty value lets `rdocker` pick its default.
     pub socket: String,
 }
@@ -25,7 +23,6 @@ impl Default for Connection {
             distro: String::new(),
             user: String::new(),
             client: "rdocker".to_owned(),
-            docker_cli: String::new(),
             socket: String::new(),
         }
     }
