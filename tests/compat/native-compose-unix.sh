@@ -6,7 +6,6 @@ client=${2:-target/debug/rdocker}
 work=$(mktemp -d)
 pid=''
 export RDOCKER_HOST="unix://$work/engine.sock"
-export RDOCKER_DOCKER_CLI="$work/no-docker-cli"
 export RDOCKER_TEST_IMAGE=${RDOCKER_TEST_IMAGE:-alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a}
 
 compose() {

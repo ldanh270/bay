@@ -13,7 +13,7 @@
 | `RDOCKER_SLIRP4NETNS` | Đường dẫn đến `slirp4netns` để bật kết nối IPv4 ra ngoài từ bridge |
 | `XDG_RUNTIME_DIR` | Cơ sở socket mặc định trên Linux |
 | `XDG_STATE_HOME` | Cơ sở data root mặc định |
-| `RDOCKER_DESKTOP_CONNECTION` | JSON profile tùy chọn cho desktop, gồm `distro`, `user`, `client`, `docker_cli`, `socket` |
+| `RDOCKER_DESKTOP_CONNECTION` | JSON profile tùy chọn cho desktop, gồm `distro`, `user`, `client`, `socket` |
 
 Mặc định socket Linux là `$XDG_RUNTIME_DIR/rdocker.sock`, hoặc `/run/rdocker/rdocker.sock` khi biến trống. Data root là `$XDG_STATE_HOME/rdocker`, hoặc `$HOME/.local/state/rdocker` cho user thông thường. Daemon yêu cầu thư mục socket cha và data root do user hiện tại sở hữu và không cấp quyền cho group/other. Socket tạo với quyền `0600`.
 

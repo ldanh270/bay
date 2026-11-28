@@ -90,6 +90,9 @@ fn render_config(options: Options<'_>, output: &[OsString]) -> Result<String, St
         [flag] if flag == "--format=json" => {
             project.canonical_json().map_err(|error| error.to_string())
         }
-        _ => Err("native preview supports config --format json, --services and --profiles".into()),
+        _ => Err(
+            "rdocker compose config supports --format json, --services, --profiles and --quiet"
+                .into(),
+        ),
     }
 }

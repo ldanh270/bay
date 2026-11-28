@@ -7,7 +7,6 @@ fixture=$(cd -- "$(dirname -- "$0")/compose" && pwd)
 work=$(mktemp -d)
 pid=''
 export RDOCKER_HOST="unix://$work/engine.sock"
-export RDOCKER_DOCKER_CLI="$work/missing-docker"
 export RDOCKER_FIXTURE_GREETING=native-stack-ready
 
 project() {
