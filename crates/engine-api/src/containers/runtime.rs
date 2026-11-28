@@ -1,7 +1,10 @@
 use rdocker_images::{BlobStore, rootfs::apply_layer};
 use rdocker_runtime::{
     Process,
-    bundle::{BindMount, NetworkHook, write_rootless_networked, write_rootless_with_mounts},
+    bundle::{
+        BindMount, NetworkHook, SecurityOptions, UserNamespace, current_uid_gid_bounds,
+        write_rootless_configured,
+    },
 };
 use rdocker_state::{EndpointRecord, ImageRecord, Store};
 use serde::Deserialize;
@@ -81,6 +84,7 @@ impl Runtime {
         &self.youki
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
         &self,
         id: &str,
@@ -90,6 +94,7 @@ impl Runtime {
         read_only: bool,
         mounts: &[BindMount],
         endpoint: Option<&EndpointRecord>,
+        security: &SecurityOptions,
     ) -> io::Result<()> {
         #[derive(Deserialize)]
         struct Manifest {
@@ -111,6 +116,8 @@ impl Runtime {
             apply_layer(&rootfs, &blobs.path(&layer.digest)?, &layer.media_type)?;
         }
         fs::File::create_new(bundle.join("stream"))?;
+        let inherited = current_uid_gid_bounds()
+            .map(|(max_uid, max_gid)| UserNamespace::Inherited { max_uid, max_gid });
         if let Some(endpoint) = endpoint {
             if mounts
                 .iter()
@@ -138,21 +145,31 @@ impl Runtime {
                 "/etc/resolv.conf",
                 true,
             )?);
-            return write_rootless_networked(
+            return write_rootless_configured(
                 &bundle,
                 process,
+                inherited.unwrap_or(UserNamespace::Single { uid: 0, gid: 0 }),
                 read_only,
                 &with_dns,
-                NetworkHook {
+                Some(NetworkHook {
                     daemon: &self.daemon,
                     interface: &id[..12],
                     address: endpoint.address,
-                },
+                }),
+                security,
             );
         }
         // These syscalls take no arguments and read the caller's effective IDs.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        write_rootless_with_mounts(&bundle, process, uid, gid, read_only, mounts)
+        write_rootless_configured(
+            &bundle,
+            process,
+            inherited.unwrap_or(UserNamespace::Single { uid, gid }),
+            read_only,
+            mounts,
+            None,
+            security,
+        )
     }
 
     pub(super) fn start_monitor(&self, id: &str) -> io::Result<tokio::process::Child> {
@@ -283,26 +300,65 @@ pub async fn monitor(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "container is not starting"))?;
     let config: serde_json::Value = serde_json::from_str(&record.config)?;
     let auto_remove = config["HostConfig"]["AutoRemove"].as_bool() == Some(true);
-    let (code, started, mut error) = match run(runtime, store, id, &config).await {
-        Ok((code, started, diagnostics)) => (code, started, diagnostics),
-        Err(error) => (125, false, Some(error.to_string())),
-    };
-    let removed = if auto_remove {
-        match runtime.remove(id).await {
-            Ok(()) => true,
-            Err(failure) => {
-                let message = format!("unable to remove container: {failure}");
-                error = Some(match error {
-                    Some(error) => format!("{error}\n{message}"),
-                    None => message,
-                });
-                false
+    let restart_policy = super::RestartPolicy::parse(&config["HostConfig"]["RestartPolicy"])
+        .map_err(io::Error::other)?;
+    let mut backoff_ms: u64 = 100;
+    loop {
+        let started_at = std::time::Instant::now();
+        let (code, started, mut error) = match run(runtime, store, id, &config).await {
+            Ok((code, started, diagnostics)) => (code, started, diagnostics),
+            Err(error) => (125, false, Some(error.to_string())),
+        };
+        if !auto_remove && started && restart_policy.enabled() {
+            let current = store.container(id, true)?;
+            if let Some(current) = current
+                && !current.manually_stopped
+                && restart_policy.should_restart(code, current.restart_count)
+            {
+                if started_at.elapsed() >= Duration::from_secs(10) {
+                    backoff_ms = 100;
+                }
+                store.mark_restarting(id, code, error.as_deref())?;
+                let deadline = std::time::Instant::now() + Duration::from_millis(backoff_ms);
+                let mut stopped = false;
+                while std::time::Instant::now() < deadline {
+                    if store
+                        .container(id, true)?
+                        .is_none_or(|record| record.manually_stopped)
+                    {
+                        stopped = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if !stopped && store.resume_restart(id)? {
+                    backoff_ms = (backoff_ms * 2).min(10_000);
+                    match fs::remove_file(runtime.bundle(id).join("pid")) {
+                        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+                        _ => {}
+                    }
+                    continue;
+                }
             }
         }
-    } else {
-        false
-    };
-    store.finish_container(id, code, started, error.as_deref(), removed)?;
+        let removed = if auto_remove {
+            match runtime.remove(id).await {
+                Ok(()) => true,
+                Err(failure) => {
+                    let message = format!("unable to remove container: {failure}");
+                    error = Some(match error {
+                        Some(error) => format!("{error}\n{message}"),
+                        None => message,
+                    });
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        store.finish_container(id, code, started, error.as_deref(), removed)?;
+        break;
+    }
     Ok(())
 }
 

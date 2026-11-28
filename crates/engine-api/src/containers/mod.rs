@@ -160,6 +160,23 @@ async fn create(
             let endpoint = network
                 .map(|network| network.attach(&state.store, &id))
                 .transpose()?;
+            let security = rdocker_runtime::bundle::SecurityOptions {
+                cap_drop: host["CapDrop"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                no_new_privileges: host["SecurityOpt"].as_array().is_some_and(|options| {
+                    options.iter().any(|option| {
+                        matches!(
+                            option.as_str(),
+                            Some("no-new-privileges" | "no-new-privileges=true")
+                        )
+                    })
+                }),
+            };
             runtime
                 .prepare(
                     &id,
@@ -169,6 +186,7 @@ async fn create(
                     read_only,
                     &mounts,
                     endpoint.as_ref(),
+                    &security,
                 )
                 .and_then(|()| mounts::populate(host, &root, &runtime.bundle(&id).join("rootfs")))
                 .map_err(|error| {
@@ -307,23 +325,75 @@ fn validate_profile(config: &Value, platform: Option<&str>) -> Result<(), Failur
         .as_str()
         .is_some_and(|mode| !matches!(mode, "" | "private"))
         || host["CgroupnsMode"].as_str() == Some("host")
-        || host["RestartPolicy"]["Name"]
-            .as_str()
-            .is_some_and(|policy| !matches!(policy, "" | "no"))
         || host["SecurityOpt"].as_array().is_some_and(|options| {
             options.iter().any(|option| {
                 !matches!(
                     option.as_str(),
-                    Some("no-new-privileges" | "no-new-privileges=true")
+                    Some(
+                        "no-new-privileges" | "no-new-privileges=true" | "no-new-privileges=false"
+                    )
                 )
             })
         })
     {
         return Err(unsupported(
-            "this namespace, restart, or security option is not supported yet",
+            "this namespace or security option is not supported yet",
         ));
     }
+    let restart = RestartPolicy::parse(&host["RestartPolicy"]).map_err(invalid)?;
+    if host["AutoRemove"].as_bool() == Some(true) && restart.enabled() {
+        return Err(invalid("Restart policy cannot be used with AutoRemove"));
+    }
     Ok(())
+}
+
+pub(super) struct RestartPolicy {
+    pub name: String,
+    pub max_retries: u64,
+}
+
+impl RestartPolicy {
+    pub(super) fn parse(value: &Value) -> Result<Self, String> {
+        if value.is_null() {
+            return Ok(Self {
+                name: String::new(),
+                max_retries: 0,
+            });
+        }
+        let name = value["Name"].as_str().unwrap_or_default();
+        if !matches!(name, "" | "no" | "always" | "unless-stopped" | "on-failure") {
+            return Err(format!("invalid restart policy: {name}"));
+        }
+        let max_retries = match &value["MaximumRetryCount"] {
+            Value::Null => 0,
+            Value::Number(number) => number
+                .as_u64()
+                .ok_or_else(|| "invalid restart policy MaximumRetryCount".to_owned())?,
+            _ => return Err("invalid restart policy MaximumRetryCount".to_owned()),
+        };
+        if max_retries > 0 && name != "on-failure" {
+            return Err("maximum retry count can only be used with on-failure".to_owned());
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            max_retries,
+        })
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        !matches!(self.name.as_str(), "" | "no")
+    }
+
+    pub(super) fn should_restart(&self, exit_code: i64, restart_count: i64) -> bool {
+        match self.name.as_str() {
+            "always" | "unless-stopped" => true,
+            "on-failure" => {
+                exit_code != 0
+                    && (self.max_retries == 0 || (restart_count.max(0) as u64) < self.max_retries)
+            }
+            _ => false,
+        }
+    }
 }
 
 async fn start(State(state): State<EngineState>, Path(name): Path<String>) -> Response {
@@ -507,7 +577,10 @@ async fn wait_status(
             return Ok(exit);
         }
         if record.status == "removed"
-            || (after.is_none() && condition != "removed" && record.exit_code.is_some())
+            || (after.is_none()
+                && condition != "removed"
+                && record.status == "exited"
+                && record.exit_code.is_some())
             || (condition == "removed"
                 && record.status == "exited"
                 && record.runtime_error.is_some())
@@ -537,7 +610,7 @@ async fn list(State(state): State<EngineState>, Query(options): Query<ListOption
         Err(_) => return respond(internal("unable to list containers")),
     };
     let volume_root = state.runtime.as_ref().map(Runtime::volume_root);
-    let records: Vec<_> = records.into_iter().filter(|record| all || record.status == "running")
+    let records: Vec<_> = records.into_iter().filter(|record| all || matches!(record.status.as_str(), "running" | "restarting"))
         .filter_map(|record| {
             let config = config(&record);
             let status = status(&record);
@@ -581,7 +654,9 @@ async fn inspect(State(state): State<EngineState>, Path(name): Path<String>) -> 
         .unwrap_or_default();
     Json(json!({"Id": record.id, "Name": name, "Image": record.image, "Config": config,
         "HostConfig": config["HostConfig"], "NetworkSettings": network, "Mounts": mounts::inspect(&config, volume_root.as_deref()),
+        "RestartCount": record.restart_count,
         "State": {"Status": status(&record), "Running": record.status == "running",
+            "Restarting": record.status == "restarting",
             "ExitCode": record.exit_code.unwrap_or_default(), "Error": record.runtime_error.unwrap_or_default(), "Health": health}})).into_response()
 }
 
@@ -634,8 +709,14 @@ async fn kill(
         Ok(record) => record,
         Err(error) => return respond(error),
     };
-    if record.status != "running" {
+    if !matches!(record.status.as_str(), "running" | "restarting") {
         return respond(failure(StatusCode::CONFLICT, "container is not running"));
+    }
+    if state.store.mark_manually_stopped(&record.id).is_err() {
+        return respond(internal("unable to update container stop state"));
+    }
+    if record.status == "restarting" {
+        return StatusCode::NO_CONTENT.into_response();
     }
     match runtime.signal(&record.id, signal).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -683,7 +764,7 @@ async fn stop(
         let id = container(&state.store, &name, false)?.id;
         let _guard = runtime.lock_lifecycle(&id).await;
         let record = container(&state.store, &id, false)?;
-        if record.status != "running" {
+        if !matches!(record.status.as_str(), "running" | "restarting") {
             return Ok(StatusCode::NOT_MODIFIED);
         }
         let config = config(&record);
@@ -714,7 +795,7 @@ async fn restart(
                 "restart is not supported for auto-remove containers",
             ));
         }
-        if record.status == "running" {
+        if matches!(record.status.as_str(), "running" | "restarting") {
             let (signal, timeout) = options.resolve(&config);
             stop_running(&state, runtime, &id, signal, timeout).await?;
             record = container(&state.store, &id, false)?;
@@ -743,9 +824,42 @@ async fn stop_running(
     {
         return Err(invalid("invalid stop signal"));
     }
+    state
+        .store
+        .mark_manually_stopped(id)
+        .map_err(|_| internal("unable to update container stop state"))?;
+    if container(&state.store, id, true)?.status == "restarting" {
+        return tokio::time::timeout(
+            Duration::from_secs(5),
+            wait_status(&state.store, id, "not-running", None),
+        )
+        .await
+        .map_err(|_| {
+            failure(
+                StatusCode::GATEWAY_TIMEOUT,
+                "timed out waiting for container to stop",
+            )
+        })?
+        .map(|_| ());
+    }
     if let Err(error) = runtime.signal(id, signal).await {
-        if container(&state.store, id, true)?.exit_code.is_some() {
+        let record = container(&state.store, id, true)?;
+        if record.status == "exited" || record.status == "removed" {
             return Ok(());
+        }
+        if record.status == "restarting" {
+            return tokio::time::timeout(
+                Duration::from_secs(5),
+                wait_status(&state.store, id, "not-running", None),
+            )
+            .await
+            .map_err(|_| {
+                failure(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "timed out waiting for container to stop",
+                )
+            })?
+            .map(|_| ());
         }
         return Err(internal(error.to_string()));
     }
@@ -790,7 +904,9 @@ async fn remove(
         let id = container(&state.store, &name, false)?.id;
         let guard = runtime.lock_lifecycle(&id).await;
         let record = container(&state.store, &id, false)?;
-        if record.status == "running" && stream::enabled(&options.force) {
+        if matches!(record.status.as_str(), "running" | "restarting")
+            && stream::enabled(&options.force)
+        {
             stop_running(&state, &runtime, &record.id, "KILL", 5).await?;
             if container(&state.store, &record.id, true)?.status == "removed" {
                 return Ok(());
@@ -824,5 +940,33 @@ async fn remove(
     match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => respond(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RestartPolicy;
+    use serde_json::json;
+
+    #[test]
+    fn restart_policy_parses_and_evaluates_rules() {
+        let none = RestartPolicy::parse(&json!({})).unwrap();
+        assert!(!none.enabled());
+        assert!(!none.should_restart(1, 0));
+
+        let unless_stopped = RestartPolicy::parse(&json!({"Name": "unless-stopped"})).unwrap();
+        assert!(unless_stopped.enabled());
+        assert!(unless_stopped.should_restart(0, 5));
+
+        let on_failure =
+            RestartPolicy::parse(&json!({"Name": "on-failure", "MaximumRetryCount": 2})).unwrap();
+        assert!(on_failure.enabled());
+        assert!(!on_failure.should_restart(0, 0));
+        assert!(on_failure.should_restart(1, 0));
+        assert!(on_failure.should_restart(1, 1));
+        assert!(!on_failure.should_restart(1, 2));
+
+        assert!(RestartPolicy::parse(&json!({"Name": "bogus"})).is_err());
+        assert!(RestartPolicy::parse(&json!({"Name": "always", "MaximumRetryCount": 2})).is_err());
     }
 }

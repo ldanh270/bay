@@ -72,8 +72,12 @@ pub(in crate::containers) async fn connect_runtime(
                 ));
             }
             let mut command = Command::new("unshare");
+            if rdocker_runtime::bundle::current_uid_gid_bounds().is_some() {
+                command.args(["--net", "--"]);
+            } else {
+                command.args(["--user", "--map-root-user", "--net", "--"]);
+            }
             command
-                .args(["--user", "--map-root-user", "--net", "--"])
                 .arg(daemon)
                 .args(["--network-gateway", &endpoint.network_id, "--data-root"])
                 .arg(root)
@@ -134,14 +138,18 @@ fn namespace_command(peer: &UnixStream) -> io::Result<Command> {
         .pid()
         .ok_or_else(|| io::Error::other("network gateway has no process ID"))?;
     let mut command = Command::new("nsenter");
-    command.args([
-        "--target",
-        &pid.to_string(),
-        "--user",
-        "--net",
-        "--preserve-credentials",
-        "--",
-    ]);
+    if rdocker_runtime::bundle::current_uid_gid_bounds().is_some() {
+        command.args(["--target", &pid.to_string(), "--net", "--"]);
+    } else {
+        command.args([
+            "--target",
+            &pid.to_string(),
+            "--user",
+            "--net",
+            "--preserve-credentials",
+            "--",
+        ]);
+    }
     Ok(command)
 }
 

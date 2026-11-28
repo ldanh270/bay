@@ -67,24 +67,33 @@ async fn prepare(
             "exec stdin, TTY and privileged mode are not supported yet",
         ));
     }
-    if options
-        .user
-        .as_deref()
-        .is_some_and(|user| !matches!(user, "" | "0" | "0:0"))
-    {
-        return Err(unsupported("exec user is outside the single-UID/GID map"));
-    }
     let record = container(&state.store, name, false)?;
     if record.status != "running" {
         return Err(failure(StatusCode::CONFLICT, "container is not running"));
     }
-    let bundle = runtime(state)?.bundle(&record.id).join("config.json");
-    let bundle = tokio::fs::read(bundle)
+    let bundle_dir = runtime(state)?.bundle(&record.id);
+    let bundle = tokio::fs::read(bundle_dir.join("config.json"))
         .await
         .map_err(|_| internal("unable to read container OCI bundle"))?;
     let bundle: Value =
         serde_json::from_slice(&bundle).map_err(|_| internal("invalid OCI bundle"))?;
     let mut process = bundle["process"].clone();
+    if let Some(user) = options.user.as_deref().filter(|user| !user.is_empty()) {
+        let (max_uid, max_gid) =
+            rdocker_runtime::bundle::current_uid_gid_bounds().unwrap_or((0, 0));
+        let (uid, gid) = rdocker_runtime::bundle::resolve_user(
+            &bundle_dir.join("rootfs"),
+            user,
+            max_uid,
+            max_gid,
+        )
+        .map_err(|error| unsupported(error.to_string()))?;
+        process["user"] = json!({ "uid": uid, "gid": gid });
+        if uid != 0 {
+            process["capabilities"]["effective"] = json!([]);
+            process["capabilities"]["permitted"] = json!([]);
+        }
+    }
     let base = ProcessOptions {
         env: serde_json::from_value(process["env"].clone())
             .map_err(|_| internal("invalid OCI environment"))?,

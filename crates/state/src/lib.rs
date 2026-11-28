@@ -34,6 +34,8 @@ pub struct ContainerRecord {
     pub started: bool,
     pub created: i64,
     pub last_exit: i64,
+    pub manually_stopped: bool,
+    pub restart_count: i64,
 }
 
 pub struct ExecRecord {
@@ -46,7 +48,8 @@ pub struct ExecRecord {
 
 const CONTAINERS: &str = "SELECT c.id, c.name, c.image, c.config, c.status,
     r.exit_code, r.error, r.started, r.created,
-    coalesce((SELECT max(sequence) FROM container_exits WHERE container_id = c.id), 0)
+    coalesce((SELECT max(sequence) FROM container_exits WHERE container_id = c.id), 0),
+    r.manually_stopped, r.restart_count
     FROM containers c JOIN container_runs r ON r.id = c.id";
 
 impl Store {
@@ -74,7 +77,9 @@ impl Store {
                  created INTEGER NOT NULL DEFAULT (unixepoch()),
                  started INTEGER NOT NULL DEFAULT 0,
                  exit_code INTEGER,
-                 error TEXT
+                 error TEXT,
+                 manually_stopped INTEGER NOT NULL DEFAULT 0,
+                 restart_count INTEGER NOT NULL DEFAULT 0
              ) STRICT;
              CREATE TABLE IF NOT EXISTS container_exits (
                  container_id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
@@ -116,6 +121,17 @@ impl Store {
                  size INTEGER NOT NULL CHECK(size >= 0)
              ) STRICT;",
         )?;
+        for statement in [
+            "ALTER TABLE container_runs ADD COLUMN manually_stopped INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE container_runs ADD COLUMN restart_count INTEGER NOT NULL DEFAULT 0",
+        ] {
+            match connection.execute(statement, []) {
+                Ok(_) => {}
+                Err(rusqlite::Error::SqliteFailure(_, Some(ref message)))
+                    if message.contains("duplicate column name") => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -212,7 +228,7 @@ impl Store {
     pub fn rename_container(&self, id: &str, name: &str) -> rusqlite::Result<bool> {
         let changed = self.connection()?.execute(
             "UPDATE containers SET name = ?2
-             WHERE id = ?1 AND status IN ('created', 'starting', 'running', 'exited')
+             WHERE id = ?1 AND status IN ('created', 'starting', 'running', 'restarting', 'exited')
                AND NOT EXISTS (SELECT 1 FROM containers WHERE name = ?2 AND id != ?1)",
             params![id, name],
         )?;
@@ -230,11 +246,59 @@ impl Store {
             return Ok(false);
         }
         tx.execute(
-            "UPDATE container_runs SET started = 0, exit_code = NULL, error = NULL WHERE id = ?",
+            "UPDATE container_runs SET started = 0, exit_code = NULL, error = NULL, manually_stopped = 0, restart_count = 0 WHERE id = ?",
             [id],
         )?;
         tx.commit()?;
         Ok(true)
+    }
+
+    pub fn mark_manually_stopped(&self, id: &str) -> rusqlite::Result<()> {
+        self.connection()?.execute(
+            "UPDATE container_runs SET manually_stopped = 1 WHERE id = ?",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_restarting(
+        &self,
+        id: &str,
+        status: i64,
+        error: Option<&str>,
+    ) -> rusqlite::Result<i64> {
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
+        tx.execute(
+            "UPDATE containers SET status = 'restarting' WHERE id = ?1 AND status IN ('starting', 'running')",
+            [id],
+        )?;
+        tx.execute(
+            "UPDATE container_runs SET started = 1, exit_code = ?2, error = ?3, restart_count = restart_count + 1 WHERE id = ?1",
+            params![id, status, error],
+        )?;
+        tx.execute(
+            "INSERT INTO container_exits (container_id, sequence, exit_code, error)
+             SELECT ?1, coalesce(max(sequence), 0) + 1, ?2, ?3 FROM container_exits WHERE container_id = ?1",
+            params![id, status, error],
+        )?;
+        let count: i64 = tx.query_row(
+            "SELECT restart_count FROM container_runs WHERE id = ?",
+            [id],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn resume_restart(&self, id: &str) -> rusqlite::Result<bool> {
+        let affected = self.connection()?.execute(
+            "UPDATE containers SET status = 'starting'
+             WHERE id = ?1 AND status = 'restarting'
+               AND EXISTS (SELECT 1 FROM container_runs r WHERE r.id = ?1 AND r.manually_stopped = 0)",
+            [id],
+        )?;
+        Ok(affected == 1)
     }
 
     pub fn mark_running(&self, id: &str) -> rusqlite::Result<()> {
@@ -262,7 +326,7 @@ impl Store {
         let tx = connection.transaction()?;
         if tx.execute(
             "UPDATE containers SET status = CASE WHEN ?2 THEN 'removed' ELSE 'exited' END,
-             name = CASE WHEN ?2 THEN '~' || id ELSE name END WHERE id = ?1 AND status IN ('starting', 'running')",
+             name = CASE WHEN ?2 THEN '~' || id ELSE name END WHERE id = ?1 AND status IN ('starting', 'running', 'restarting')",
             params![id, removed],
         )? == 1 {
             tx.execute("UPDATE container_runs SET exit_code = ?2, started = ?3, error = ?4 WHERE id = ?1", params![id, status, started, error])?;
@@ -420,5 +484,7 @@ fn container_record(row: &Row<'_>) -> rusqlite::Result<ContainerRecord> {
         started: row.get(7)?,
         created: row.get(8)?,
         last_exit: row.get(9)?,
+        manually_stopped: row.get(10)?,
+        restart_count: row.get(11)?,
     })
 }

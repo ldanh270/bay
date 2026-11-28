@@ -20,9 +20,13 @@ pub(crate) async fn launch(
 ) -> io::Result<(Child, Option<Child>)> {
     let mut command = if helper.is_some() {
         let mut command = Command::new("unshare");
+        if rdocker_runtime::bundle::current_uid_gid_bounds().is_some() {
+            command.args(["--net", "--", "sh", "-c"]);
+        } else {
+            command.args(["--user", "--map-root-user", "--net", "--", "sh", "-c"]);
+        }
         command
-            .args(["--user", "--map-root-user", "--net", "--", "sh", "-c"])
-            .arg(r#"printf ready; IFS= read -r gate && [ "$gate" = start ] || exit 1; exec "$@" >/dev/null"#)
+            .arg(r#"printf ready; IFS= read -r gate && [ "$gate" = start ] || exit 1; exec "$@" </dev/null >&2"#)
             .arg("rdocker-build")
             .arg(youki)
             .stdin(Stdio::piped())

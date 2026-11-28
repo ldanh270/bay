@@ -14,7 +14,14 @@ use rdocker_images::{
     registry::{self, RegistryAuth},
     rootfs::apply_layer,
 };
-use rdocker_runtime::{Process, bundle::write_rootless_with_mounts, network::resolver_ipv4};
+use rdocker_runtime::{
+    Process,
+    bundle::{
+        SecurityOptions, UserNamespace, current_uid_gid_bounds, resolve_user,
+        write_rootless_configured,
+    },
+    network::resolver_ipv4,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -332,16 +339,14 @@ pub async fn solve(
                                     })
                             })
                             .transpose()?;
-                        if let Some(chown) = chown.as_deref()
-                            && !matches!(
-                                expanded(chown).as_str(),
-                                "0" | "0:0" | "root" | "root:root"
-                            )
-                        {
-                            return Err(invalid(
-                                "COPY --chown user is outside the single-UID/GID map",
-                            ));
-                        }
+                        let chown = chown
+                            .as_deref()
+                            .map(|spec| {
+                                let expanded = expanded(spec);
+                                let (max_uid, max_gid) = current_uid_gid_bounds().unwrap_or((0, 0));
+                                resolve_user(&root, &expanded, max_uid, max_gid)
+                            })
+                            .transpose()?;
                         let (destination, sources) = paths.split_last().expect("COPY has operands");
                         let destination = expanded(destination);
                         let mut selected = Vec::new();
@@ -362,15 +367,17 @@ pub async fn solve(
                         }
                         for source in selected {
                             let kind = source.symlink_metadata()?;
-                            if *add
+                            let copied = if *add
                                 && kind.is_file()
                                 && let Some(media_type) = filesystem::archive_type(&source)?
                             {
                                 let destination = filesystem::resolve(&root, &target, true)?;
                                 fs::create_dir_all(&destination)?;
                                 apply_layer(&destination, &source, media_type)?;
+                                destination
                             } else if kind.is_dir() {
                                 filesystem::copy(&source, &root, &target, chmod, true)?;
+                                filesystem::resolve(&root, &target, true)?
                             } else {
                                 let destination = if target_directory {
                                     target.join(
@@ -382,6 +389,12 @@ pub async fn solve(
                                     target.clone()
                                 };
                                 filesystem::copy(&source, &root, &destination, chmod, false)?;
+                                filesystem::resolve(&root, &destination, false)?
+                            };
+                            if let Some((uid, gid)) = chown
+                                && current_uid_gid_bounds().is_some()
+                            {
+                                chown_tree(&copied, uid, gid)?;
                             }
                         }
                     }
@@ -716,7 +729,20 @@ async fn run(
     } else {
         unsafe { (libc::geteuid(), libc::getegid()) }
     };
-    write_rootless_with_mounts(bundle, process, uid, gid, false, &mounts.binds)?;
+    let userns = if let Some((max_uid, max_gid)) = current_uid_gid_bounds() {
+        UserNamespace::Inherited { max_uid, max_gid }
+    } else {
+        UserNamespace::Single { uid, gid }
+    };
+    write_rootless_configured(
+        bundle,
+        process,
+        userns,
+        false,
+        &mounts.binds,
+        None,
+        &SecurityOptions::default(),
+    )?;
     let config_path = bundle.join("config.json");
     if !mounts.tmpfs.is_empty() || helper.is_some() {
         let mut config: Value =
@@ -791,4 +817,15 @@ async fn run(
     }
     fs::remove_file(config_path)?;
     operation
+}
+
+fn chown_tree(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    std::os::unix::fs::lchown(path, Some(uid), Some(gid))?;
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            chown_tree(&entry?.path(), uid, gid)?;
+        }
+    }
+    Ok(())
 }

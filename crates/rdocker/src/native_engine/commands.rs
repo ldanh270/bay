@@ -488,6 +488,7 @@ async fn run_container(
             "-v",
             "--stop-timeout",
             "--stop-signal",
+            "--restart",
         ],
         &["--detach", "-d", "--rm", "--read-only"],
     )?;
@@ -517,6 +518,9 @@ async fn run_container(
     }
     if let Some(signal) = flags.value("--stop-signal", "--stop-signal") {
         config["StopSignal"] = json!(signal);
+    }
+    if let Some(restart) = flags.value("--restart", "--restart") {
+        config["HostConfig"]["RestartPolicy"] = parse_restart_policy(restart)?;
     }
     let mounts = flags
         .0
@@ -599,6 +603,30 @@ async fn run_container(
         }
     }
     result
+}
+
+pub(super) fn parse_restart_policy(value: &str) -> Result<Value, String> {
+    let (name, retries) = match value.split_once(':') {
+        Some((name, count)) => (
+            name,
+            count
+                .parse::<u64>()
+                .map_err(|_| format!("invalid restart retry count in {value:?}"))?,
+        ),
+        None => (value, 0),
+    };
+    if !matches!(name, "" | "no" | "always" | "unless-stopped" | "on-failure") {
+        return Err(format!("unsupported restart policy: {value}"));
+    }
+    if retries > 0 && name != "on-failure" {
+        return Err(format!(
+            "restart retry count is only valid with on-failure: {value}"
+        ));
+    }
+    Ok(json!({
+        "Name": if name.is_empty() { "no" } else { name },
+        "MaximumRetryCount": retries,
+    }))
 }
 
 fn parse_mount(input: &str) -> Result<Value, String> {

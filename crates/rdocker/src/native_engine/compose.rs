@@ -496,6 +496,12 @@ impl Service {
                         value.as_str().ok_or("pull_policy must be a string")?,
                     )?)
                 }
+                "restart" => {
+                    let policy = value.as_str().ok_or("restart must be a string")?;
+                    config["HostConfig"]["RestartPolicy"] =
+                        super::commands::parse_restart_policy(policy)
+                            .map_err(|error| format!("service {name}: {error}"))?;
+                }
                 "image" | "network_mode" | "networks" | "profiles" | "build" | "platform" => {}
                 field if field.starts_with("x-") => {}
                 _ => {
