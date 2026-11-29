@@ -1,4 +1,4 @@
-use rdocker_state::{ImageRecord, Store};
+use bay_state::{ImageRecord, Store};
 
 fn image(reference: &str, id: &str) -> ImageRecord {
     ImageRecord {

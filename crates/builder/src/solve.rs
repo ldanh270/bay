@@ -9,12 +9,12 @@ use crate::{
     mounts::RunMounts,
     network,
 };
-use rdocker_images::{
+use bay_images::{
     BlobStore,
     registry::{self, RegistryAuth},
     rootfs::apply_layer,
 };
-use rdocker_runtime::{
+use bay_runtime::{
     Process,
     bundle::{
         SecurityOptions, UserNamespace, current_uid_gid_bounds, resolve_user,
@@ -57,7 +57,7 @@ pub async fn solve(
     lookup: impl Fn(&str) -> io::Result<Option<CachedImage>>,
     canceled: &AtomicBool,
 ) -> io::Result<BuiltImage> {
-    let egress = std::env::var_os("RDOCKER_SLIRP4NETNS")
+    let egress = std::env::var_os("BAY_SLIRP4NETNS")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
     fs::create_dir_all(data)?;
@@ -171,7 +171,7 @@ pub async fn solve(
             }
         }
         let mut key = Sha256::new();
-        key.update(b"rdocker-build-stage-v2\0");
+        key.update(b"bay-build-stage-v2\0");
         let uses_egress = egress.is_some() && stage.instructions.iter().any(|step| {
             matches!(&step.instruction, Instruction::Run(_, mode, _) if permits_egress(graph.network, *mode))
         });

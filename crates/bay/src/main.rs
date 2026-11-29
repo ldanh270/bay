@@ -12,7 +12,7 @@ mod native_engine;
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args == [OsStr::new("--version")] || args == [OsStr::new("-v")] {
-        println!("rdocker {}", env!("CARGO_PKG_VERSION"));
+        println!("bay {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 
@@ -21,7 +21,7 @@ fn main() {
             Ok(config) if !config.is_empty() => println!("{config}"),
             Ok(_) => {}
             Err(error) => {
-                eprintln!("rdocker: {error}");
+                eprintln!("bay: {error}");
                 std::process::exit(1);
             }
         }
@@ -46,7 +46,7 @@ fn main() {
         Ok(0) => {}
         Ok(code) => std::process::exit(i32::from(code)),
         Err(error) => {
-            eprintln!("rdocker: {error}");
+            eprintln!("bay: {error}");
             std::process::exit(1);
         }
     }
@@ -57,13 +57,13 @@ mod windows;
 
 #[cfg(unix)]
 fn backend() -> OsString {
-    if let Some(host) = env::var_os("RDOCKER_HOST").filter(|host| !host.is_empty()) {
+    if let Some(host) = env::var_os("BAY_HOST").filter(|host| !host.is_empty()) {
         return host;
     }
     let directory = env::var_os("XDG_RUNTIME_DIR")
         .filter(|path| !path.is_empty())
-        .map_or_else(|| PathBuf::from("/run/rdocker"), PathBuf::from);
+        .map_or_else(|| PathBuf::from("/run/bay"), PathBuf::from);
     let mut host = OsString::from("unix://");
-    host.push(directory.join("rdocker.sock"));
+    host.push(directory.join("bay.sock"));
     host
 }

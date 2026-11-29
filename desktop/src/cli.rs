@@ -1,4 +1,4 @@
-//! rdocker command mapping and inventory decoding.
+//! bay command mapping and inventory decoding.
 
 use crate::compose::{ComposeContainer, ComposeOperation, ComposeProject, ComposeStatus};
 use crate::engine::{Action, Connection, Container, EngineClient, Image, Snapshot};
@@ -16,7 +16,7 @@ const EXIT_DETAIL_ROWS: usize = 96;
 const LIST_LIMIT: usize = 8 * 1024 * 1024;
 const LOG_LIMIT: usize = 128 * 1024;
 
-/// Engine adapter using `rdocker`, inside WSL on Windows.
+/// Engine adapter using `bay`, inside WSL on Windows.
 pub struct CliEngine(Connection);
 
 /// Keeps the managed distro awake while the Windows desktop window is open.
@@ -57,7 +57,7 @@ impl CliEngine {
             let mut wsl = wsl_command(profile, directory.unwrap_or("/"));
             wsl.args(["--exec", "env"]);
             if !profile.socket.is_empty() {
-                wsl.arg(format!("RDOCKER_HOST=unix://{}", profile.socket));
+                wsl.arg(format!("BAY_HOST=unix://{}", profile.socket));
             }
             wsl.arg(&profile.client);
             wsl
@@ -67,7 +67,7 @@ impl CliEngine {
                 local.current_dir(directory);
             }
             if !profile.socket.is_empty() {
-                local.env("RDOCKER_HOST", format!("unix://{}", profile.socket));
+                local.env("BAY_HOST", format!("unix://{}", profile.socket));
             }
             local
         }
@@ -602,9 +602,9 @@ mod tests {
     #[test]
     fn server_version_preserves_the_engine_platform() {
         let version: ServerVersion =
-            serde_json::from_str(r#"{"Platform":{"Name":"rdocker"},"Version":"0.1.0"}"#).unwrap();
+            serde_json::from_str(r#"{"Platform":{"Name":"bay"},"Version":"0.1.0"}"#).unwrap();
         assert_eq!(version.version, "0.1.0");
-        assert_eq!(version.platform.unwrap().name, "rdocker");
+        assert_eq!(version.platform.unwrap().name, "bay");
     }
 
     #[test]
@@ -739,12 +739,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a disposable Compose project and rdockerd socket"]
+    #[ignore = "requires a disposable Compose project and bayd socket"]
     fn compose_through_desktop_adapter() {
         let connection =
-            serde_json::from_str(&std::env::var("RDOCKER_DESKTOP_CONNECTION").unwrap()).unwrap();
-        let file = std::env::var("RDOCKER_TEST_COMPOSE_FILE").unwrap();
-        let name = format!("rdocker-desktop-test-{}", std::process::id());
+            serde_json::from_str(&std::env::var("BAY_DESKTOP_CONNECTION").unwrap()).unwrap();
+        let file = std::env::var("BAY_TEST_COMPOSE_FILE").unwrap();
+        let name = format!("bay-desktop-test-{}", std::process::id());
         let project = ComposeProject::new(&file, &name).unwrap();
         let engine = CliEngine::new(connection);
         let result = (|| -> Result<(), String> {
@@ -757,8 +757,8 @@ mod tests {
             });
             if !running
                 || !status.contains(&name)
-                || !logs.contains("rdocker-fixture")
-                || !logs.contains("rdocker-built")
+                || !logs.contains("bay-fixture")
+                || !logs.contains("bay-built")
             {
                 return Err(format!("Unexpected project output: {status}\n{logs}"));
             }

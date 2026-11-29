@@ -1,4 +1,4 @@
-use rdocker_images::BlobStore;
+use bay_images::BlobStore;
 use std::fs;
 use std::io::{Cursor, ErrorKind};
 

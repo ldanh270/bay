@@ -12,8 +12,8 @@ services:
     env_file:
       - config-service.env
     environment:
-      EMPTY: ${RDOCKER_FIXTURE_EMPTY-fallback}
-      DEFAULTED: ${RDOCKER_FIXTURE_EMPTY:-fallback}
+      EMPTY: ${BAY_FIXTURE_EMPTY-fallback}
+      DEFAULTED: ${BAY_FIXTURE_EMPTY:-fallback}
       DOLLAR: $$VALUE
       PRIORITY: service
 volumes:

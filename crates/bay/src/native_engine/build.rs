@@ -91,7 +91,7 @@ impl Build {
             }
         }
         if build.context.as_os_str().is_empty() || build.tag.is_empty() {
-            return Err("usage: rdocker build -t IMAGE [-f DOCKERFILE] CONTEXT".into());
+            return Err("usage: bay build -t IMAGE [-f DOCKERFILE] CONTEXT".into());
         }
         if let Some(file) = &mut build.dockerfile {
             *file = std::env::current_dir()

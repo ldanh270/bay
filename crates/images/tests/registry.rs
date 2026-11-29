@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use rdocker_images::{BlobStore, registry};
+use bay_images::{BlobStore, registry};
 
 #[tokio::test]
 async fn pull_rejects_an_invalid_reference_before_network_io() {

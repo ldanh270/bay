@@ -5,16 +5,16 @@ param()
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $installRoot = Join-Path $repo 'target/setup-qa-native'
-$setup = Join-Path $repo 'target/setup/rdocker-native-setup-qa-x64.exe'
-$desktop = Join-Path $installRoot 'rdocker-desktop.exe'
-$windowsClient = Join-Path $installRoot 'rdocker.exe'
-$pathMarker = Join-Path $installRoot 'rdocker.path-registered'
-$profile = Join-Path $installRoot 'rdocker-desktop.connection.json'
+$setup = Join-Path $repo 'target/setup/bay-setup-qa-x64.exe'
+$desktop = Join-Path $installRoot 'bay-desktop.exe'
+$windowsClient = Join-Path $installRoot 'bay.exe'
+$pathMarker = Join-Path $installRoot 'bay.path-registered'
+$profile = Join-Path $installRoot 'bay-desktop.connection.json'
 $fixtureSource = Join-Path $repo 'tests/compat/compose'
 $fixture = Join-Path $repo "target/setup-fixtures/$PID/Project With Spaces"
-$distribution = 'rdocker-native-installer-qa'
-$project = "rdocker-installer-smoke-$PID"
-$pathKey = 'Software\rdocker\InstallerNativeQA\Environment'
+$distribution = 'bay-installer-qa'
+$project = "bay-installer-smoke-$PID"
+$pathKey = 'Software\bay\InstallerQA\Environment'
 $originalPath = '%SystemRoot%\System32'
 
 function Get-QAPath {
@@ -40,7 +40,7 @@ function Invoke-Client([string[]]$Arguments) {
     Push-Location $fixture
     try {
         $env:Path = "$( [Environment]::ExpandEnvironmentVariables((Get-QAPath)) );$savedPath"
-        $resolved = Get-Command rdocker.exe -CommandType Application -All | Select-Object -First 1
+        $resolved = Get-Command bay.exe -CommandType Application -All | Select-Object -First 1
         if ($resolved.Source -ne $windowsClient) {
             throw 'PATH did not resolve the CLI installed by QA Setup.'
         }
@@ -53,10 +53,10 @@ function Invoke-Client([string[]]$Arguments) {
 }
 
 function Confirm-NativeWslEngine([string]$Socket) {
-    $wsl = @('--distribution', $distribution, '--user', 'rdocker', '--cd', '/', '--exec')
+    $wsl = @('--distribution', $distribution, '--user', 'bay', '--cd', '/', '--exec')
     $userId = & wsl.exe @wsl id -u
-    if ($LASTEXITCODE -ne 0 -or $userId -notmatch '^[1-9]\d*$' -or $Socket -ne '/run/rdocker-native/rdocker.sock') {
-        throw 'QA Setup did not select its unprivileged rdockerd socket.'
+    if ($LASTEXITCODE -ne 0 -or $userId -notmatch '^[1-9]\d*$' -or $Socket -ne '/run/bay/bay.sock') {
+        throw 'QA Setup did not select its unprivileged bayd socket.'
     }
     $version = & wsl.exe @wsl /usr/local/libexec/youki --version
     if ($LASTEXITCODE -ne 0 -or !($version -match 'youki version: 0\.8\.0')) {
@@ -69,9 +69,9 @@ function Confirm-NativeWslEngine([string]$Socket) {
         throw 'Docker runtime or client packages were found in the QA distribution.'
     }
     $processes = & wsl.exe @wsl ps -eo 'uid,comm'
-    if ($LASTEXITCODE -ne 0 -or !($processes -match "^\s*$userId\s+rdockerd$") -or
+    if ($LASTEXITCODE -ne 0 -or !($processes -match "^\s*$userId\s+bayd$") -or
         $processes -match '^\s*\d+\s+(dockerd|containerd|buildkitd)$') {
-        throw 'QA Setup did not start rdockerd as the managed user with an isolated process tree.'
+        throw 'QA Setup did not start bayd as the managed user with an isolated process tree.'
     }
 }
 
@@ -90,7 +90,7 @@ function Confirm-LocalPort([int]$Port) {
     do {
         try {
             $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/mounted.txt" -TimeoutSec 2
-            if ($response.Content.Trim() -eq 'mounted by rdocker') { return }
+            if ($response.Content.Trim() -eq 'mounted by bay') { return }
         } catch {
             Start-Sleep -Milliseconds 300
         }
@@ -101,7 +101,7 @@ function Confirm-LocalPort([int]$Port) {
 if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { throw "Build the QA installer first: '$setup'." }
 New-Item -ItemType Directory -Force -Path $fixture | Out-Null
 Copy-Item -LiteralPath (Join-Path $fixtureSource 'build.yaml'), (Join-Path $fixtureSource 'Dockerfile') -Destination $fixture
-[IO.File]::WriteAllText((Join-Path $fixture '.env'), "RDOCKER_FIXTURE_GREETING=rdocker-fixture`n")
+[IO.File]::WriteAllText((Join-Path $fixture '.env'), "BAY_FIXTURE_GREETING=bay-fixture`n")
 $port = Get-QAPort
 $web = @"
 services:
@@ -115,7 +115,7 @@ services:
 "@
 [IO.File]::WriteAllText((Join-Path $fixture 'web.yaml'), $web)
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'public') | Out-Null
-[IO.File]::WriteAllText((Join-Path $fixture 'public/mounted.txt'), "mounted by rdocker`n")
+[IO.File]::WriteAllText((Join-Path $fixture 'public/mounted.txt'), "mounted by bay`n")
 
 $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($pathKey)
 try { $key.SetValue('Path', $originalPath, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
@@ -132,7 +132,7 @@ if (!(Test-Path -LiteralPath $pathMarker -PathType Leaf)) {
     New-Item -ItemType Directory -Path $pathMarker -Force | Out-Null
     try {
         Install-QA -ExpectedPath $originalPath
-        foreach ($file in @($desktop, $windowsClient, (Join-Path $installRoot 'Open-rdocker-PowerShell.cmd'),
+        foreach ($file in @($desktop, $windowsClient, (Join-Path $installRoot 'Open-Bay-PowerShell.cmd'),
             (Join-Path $installRoot 'uninstall.exe'))) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
                 throw "PATH registration failure left the install incomplete. Missing $file."
@@ -152,7 +152,7 @@ if ($LASTEXITCODE -ne 0 -or ($help -join "`n") -notmatch '--wsl-status') {
     throw 'The Windows client did not provide local help with a WSL diagnostic.'
 }
 $connection = Get-Content -LiteralPath $profile -Raw | ConvertFrom-Json
-if ($connection.distro -ne $distribution -or $connection.client -ne '/usr/local/bin/rdocker') {
+if ($connection.distro -ne $distribution -or $connection.client -ne '/usr/local/bin/bay') {
     throw 'QA setup configured an unexpected distribution or client.'
 }
 & wsl.exe --terminate $distribution
@@ -160,7 +160,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not stop the QA distribution before test
 
 $start = New-Object Diagnostics.ProcessStartInfo
 $start.FileName = (Get-Command wsl.exe).Source
-$start.Arguments = "--distribution $distribution --user rdocker --cd / --exec /bin/cat"
+$start.Arguments = "--distribution $distribution --user bay --cd / --exec /bin/cat"
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardInput = $true
@@ -176,11 +176,11 @@ try {
     $ids = @(Invoke-Client ($compose + @('ps', '-q')))
     if ($ids.Count -ne 2) { throw 'Compose did not start both services.' }
     $logs = (Invoke-Client ($compose + @('logs', '--no-color'))) -join "`n"
-    if ($logs -notmatch 'rdocker-built' -or $logs -notmatch 'rdocker-fixture') {
+    if ($logs -notmatch 'bay-built' -or $logs -notmatch 'bay-fixture') {
         throw 'The Compose image did not produce the expected output.'
     }
     $proof = Invoke-Client ($compose + @('exec', '-T', 'artifact', 'cat', '/proof'))
-    if ($proof -ne 'rdocker-built') { throw 'Compose exec did not return the contents built into the image.' }
+    if ($proof -ne 'bay-built') { throw 'Compose exec did not return the contents built into the image.' }
     Confirm-LocalPort -Port $port
 
     Install-QA
@@ -198,13 +198,13 @@ try {
 
 & wsl.exe --terminate $distribution
 if ($LASTEXITCODE -ne 0) { throw 'Could not stop the QA distribution for a cold-start check.' }
-$savedDesktopConnection = $env:RDOCKER_DESKTOP_CONNECTION
+$savedDesktopConnection = $env:BAY_DESKTOP_CONNECTION
 try {
-    $env:RDOCKER_DESKTOP_CONNECTION = $null
+    $env:BAY_DESKTOP_CONNECTION = $null
     $process = Start-Process -FilePath $desktop -ArgumentList '--check' -WindowStyle Hidden `
         -RedirectStandardError (Join-Path $installRoot 'desktop-check.log') -Wait -PassThru
 } finally {
-    $env:RDOCKER_DESKTOP_CONNECTION = $savedDesktopConnection
+    $env:BAY_DESKTOP_CONNECTION = $savedDesktopConnection
 }
 if ($process.ExitCode -ne 0) { throw 'Desktop did not connect with the installed profile after a cold start.' }
 if ((Invoke-Client @('info', '--format', '{{.ID}}')) -ne $engineId) {
@@ -219,4 +219,4 @@ if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $windowsClient) -or (Get
 if (!(Test-Path -LiteralPath (Join-Path $installRoot 'engine/ext4.vhdx'))) {
     throw 'Uninstall did not preserve the QA engine data.'
 }
-Write-Host 'QA setup, rootless rdockerd and Youki, Compose build/exec, bind mount, localhost port, reinstall, Desktop cold start and uninstall passed.'
+Write-Host 'QA setup, rootless bayd and Youki, Compose build/exec, bind mount, localhost port, reinstall, Desktop cold start and uninstall passed.'

@@ -3,7 +3,7 @@ use crate::{
     frontend::architecture,
     invalid,
 };
-use rdocker_images::{BlobStore, rootfs::apply_layer};
+use bay_images::{BlobStore, rootfs::apply_layer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -220,7 +220,7 @@ impl Image {
         let history = self.config["history"]
             .as_array_mut()
             .ok_or_else(|| invalid("invalid base image history"))?;
-        history.push(json!({"created_by": "rdocker build", "empty_layer": empty_layer}));
+        history.push(json!({"created_by": "bay build", "empty_layer": empty_layer}));
         Ok(())
     }
 

@@ -141,7 +141,7 @@ pub(super) fn run_with_progress(
         .stderr(Stdio::piped());
     let mut child = command
         .spawn()
-        .map_err(|error| format!("Could not launch rdocker: {error}"))?;
+        .map_err(|error| format!("Could not launch bay: {error}"))?;
     if let Some(progress) = &progress {
         progress.started();
     }
@@ -174,9 +174,9 @@ pub(super) fn run_with_progress(
                 let _ = child.kill();
                 let _ = child.wait();
                 break Err(match result {
-                    Err(error) => format!("Could not wait for rdocker: {error}"),
+                    Err(error) => format!("Could not wait for bay: {error}"),
                     Ok(_) => format!(
-                        "rdocker did not respond within {} seconds.",
+                        "bay did not respond within {} seconds.",
                         timeout.as_secs()
                     ),
                 });
@@ -197,7 +197,7 @@ pub(super) fn run_with_progress(
         };
         let text = detail.text.trim();
         return Err(if text.is_empty() {
-            format!("rdocker exited with {status}.")
+            format!("bay exited with {status}.")
         } else if detail.truncated {
             format!("[Showing the most recent output]\n{text}")
         } else {
@@ -249,8 +249,8 @@ fn receive(
 ) -> Result<Captured, String> {
     match reader.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(result) => result.map_err(|error| error.to_string()),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err("Timed out waiting for rdocker output.".into()),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err("Could not read rdocker output.".into()),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("Timed out waiting for bay output.".into()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("Could not read bay output.".into()),
     }
 }
 

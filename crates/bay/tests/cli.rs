@@ -2,7 +2,7 @@ use std::process::Command;
 
 #[test]
 fn local_version_does_not_require_docker() {
-    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
+    let result = Command::new(env!("CARGO_BIN_EXE_bay"))
         .arg("--version")
         .output()
         .unwrap();
@@ -10,22 +10,22 @@ fn local_version_does_not_require_docker() {
     assert!(result.status.success());
     assert_eq!(
         String::from_utf8(result.stdout).unwrap().trim(),
-        concat!("rdocker ", env!("CARGO_PKG_VERSION"))
+        concat!("bay ", env!("CARGO_PKG_VERSION"))
     );
 }
 
 #[cfg(windows)]
 #[test]
 fn local_help_does_not_require_wsl_or_docker() {
-    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
-        .env("SystemRoot", "missing-rdocker-windows-fixture")
+    let result = Command::new(env!("CARGO_BIN_EXE_bay"))
+        .env("SystemRoot", "missing-bay-windows-fixture")
         .arg("--help")
         .output()
         .unwrap();
 
     assert!(result.status.success());
     let help = String::from_utf8_lossy(&result.stdout);
-    assert!(help.contains("Usage: rdocker"));
+    assert!(help.contains("Usage: bay"));
     assert!(help.contains("--wsl-status"));
 }
 
@@ -34,8 +34,8 @@ fn local_help_does_not_require_wsl_or_docker() {
 fn default_client_connects_to_the_rust_engine_instead_of_launching_docker() {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("engine.sock");
-    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
-        .env("RDOCKER_HOST", format!("unix://{}", socket.display()))
+    let result = Command::new(env!("CARGO_BIN_EXE_bay"))
+        .env("BAY_HOST", format!("unix://{}", socket.display()))
         .arg("version")
         .output()
         .unwrap();
@@ -48,11 +48,8 @@ fn default_client_connects_to_the_rust_engine_instead_of_launching_docker() {
 #[cfg(unix)]
 #[test]
 fn native_mode_does_not_fall_back_to_docker_for_unimplemented_commands() {
-    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
-        .env(
-            "RDOCKER_HOST",
-            "unix:///missing-rdocker-engine-fixture.sock",
-        )
+    let result = Command::new(env!("CARGO_BIN_EXE_bay"))
+        .env("BAY_HOST", "unix:///missing-bay-engine-fixture.sock")
         .args(["unimplemented-command"])
         .output()
         .unwrap();
@@ -69,8 +66,8 @@ fn native_mode_does_not_fall_back_to_docker_for_unimplemented_commands() {
 fn compose_config_resolves_local_include_without_docker_or_wsl() {
     let fixtures =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/compat/compose");
-    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
-        .env("RDOCKER_FIXTURE_EMPTY", "")
+    let result = Command::new(env!("CARGO_BIN_EXE_bay"))
+        .env("BAY_FIXTURE_EMPTY", "")
         .current_dir(&fixtures)
         .args([
             "compose",
@@ -102,7 +99,7 @@ fn compose_config_resolves_local_include_without_docker_or_wsl() {
 
 #[test]
 fn native_engine_reads_compose_config_without_a_daemon() {
-    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
+    let result = Command::new(env!("CARGO_BIN_EXE_bay"))
         .current_dir(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/compat/compose"),
         )
@@ -131,11 +128,8 @@ fn native_compose_sends_build_to_the_engine_socket() {
     )
     .unwrap();
     std::fs::write(directory.path().join("Dockerfile"), "FROM scratch\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_rdocker"))
-        .env(
-            "RDOCKER_HOST",
-            "unix:///missing-rdocker-engine-fixture.sock",
-        )
+    let result = Command::new(env!("CARGO_BIN_EXE_bay"))
+        .env("BAY_HOST", "unix:///missing-bay-engine-fixture.sock")
         .current_dir(directory.path())
         .args(["compose", "up", "-d", "--build"])
         .output()
@@ -144,7 +138,7 @@ fn native_compose_sends_build_to_the_engine_socket() {
     assert_eq!(result.status.code(), Some(1));
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(
-        error.contains("/missing-rdocker-engine-fixture.sock"),
+        error.contains("/missing-bay-engine-fixture.sock"),
         "{error}"
     );
 }

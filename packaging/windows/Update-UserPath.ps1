@@ -1,13 +1,13 @@
 param(
     [Parameter(Mandatory)][string]$InstallDirectory,
-    [ValidateSet('Environment', 'Software\rdocker\InstallerNativeQA\Environment')]
+    [ValidateSet('Environment', 'Software\bay\InstallerQA\Environment')]
     [string]$RegistryKey = 'Environment',
     [switch]$Prepend,
     [switch]$Remove
 )
 
 $ErrorActionPreference = 'Stop'
-$marker = Join-Path $InstallDirectory 'rdocker.path-registered'
+$marker = Join-Path $InstallDirectory 'bay.path-registered'
 if ($Remove -and !(Test-Path -LiteralPath $marker -PathType Leaf)) { return }
 
 $key = $null

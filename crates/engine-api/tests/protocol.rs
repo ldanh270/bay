@@ -1,7 +1,7 @@
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
-use rdocker_engine_api::{EngineState, router};
-use rdocker_state::{ImageRecord, Store};
+use bay_engine_api::{EngineState, router};
+use bay_state::{ImageRecord, Store};
 use serde_json::Value;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -17,7 +17,7 @@ fn state() -> EngineState {
         store: Arc::new(Store::open(":memory:").unwrap()),
         id: "engine-under-test".into(),
         #[cfg(target_os = "linux")]
-        blobs: rdocker_images::BlobStore::open(blobs.path()).unwrap(),
+        blobs: bay_images::BlobStore::open(blobs.path()).unwrap(),
         #[cfg(target_os = "linux")]
         runtime: None,
     }
@@ -50,9 +50,9 @@ async fn named_volume_creation_is_idempotent_and_persists_labels() {
         router(EngineState {
             store: Arc::new(Store::open(&database).unwrap()),
             id: "engine-under-test".into(),
-            blobs: rdocker_images::BlobStore::open(root.path().join("blobs")).unwrap(),
+            blobs: bay_images::BlobStore::open(root.path().join("blobs")).unwrap(),
             runtime: Some(
-                rdocker_engine_api::Runtime::open(root.path(), std::env::current_exe().unwrap())
+                bay_engine_api::Runtime::open(root.path(), std::env::current_exe().unwrap())
                     .unwrap(),
             ),
         })
@@ -103,10 +103,9 @@ async fn deleting_a_volume_removes_read_only_directories() {
     let api = router(EngineState {
         store: Arc::new(Store::open(":memory:").unwrap()),
         id: "engine-under-test".into(),
-        blobs: rdocker_images::BlobStore::open(root.path().join("blobs")).unwrap(),
+        blobs: bay_images::BlobStore::open(root.path().join("blobs")).unwrap(),
         runtime: Some(
-            rdocker_engine_api::Runtime::open(root.path(), std::env::current_exe().unwrap())
-                .unwrap(),
+            bay_engine_api::Runtime::open(root.path(), std::env::current_exe().unwrap()).unwrap(),
         ),
     });
     let response = api
@@ -186,10 +185,10 @@ async fn head_ping_advertises_the_linux_api_for_negotiation() {
 }
 
 #[tokio::test]
-async fn native_client_namespace_serves_the_rdockerd_version() {
-    let response = request(Method::GET, "/rdocker/v1/version").await;
+async fn native_client_namespace_serves_the_bayd_version() {
+    let response = request(Method::GET, "/bay/v1/version").await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(json(response).await["Platform"]["Name"], "rdocker");
+    assert_eq!(json(response).await["Platform"]["Name"], "bay");
 }
 
 #[cfg(target_os = "linux")]
@@ -302,7 +301,7 @@ async fn versioned_version_and_info_describe_the_engine() {
     assert_eq!(version.status(), StatusCode::OK);
     let version = json(version).await;
     assert_eq!(version["ApiVersion"], "1.40");
-    assert_eq!(version["Platform"]["Name"], "rdocker");
+    assert_eq!(version["Platform"]["Name"], "bay");
 
     let info = request(Method::GET, "/v1.40/info").await;
     assert_eq!(info.status(), StatusCode::OK);

@@ -501,7 +501,7 @@ impl Desktop {
             return;
         }
         let dialog = egui::Modal::new(egui::Id::unique("exit_confirmation")).frame(card()).show(ctx, |ui| {
-            ui.heading("Close rdocker Desktop?");
+            ui.heading("Close Bay Desktop?");
             if self.exit_needs_confirmation() {
                 ui.label("Closing Desktop releases the managed WSL session. Containers may stop when WSL shuts down.");
             }
@@ -1078,7 +1078,7 @@ mod tests {
             (
                 Page::Connection,
                 [
-                    "rdocker executable",
+                    "bay executable",
                     "Apply and connect",
                     "Unix socket (optional)",
                 ],

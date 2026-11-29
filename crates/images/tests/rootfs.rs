@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use rdocker_images::rootfs::apply_layer;
+use bay_images::rootfs::apply_layer;
 use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::Path;

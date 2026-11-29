@@ -16,11 +16,11 @@ use tokio::{
 
 use super::checked;
 
-const TAP: &str = "rdtap0";
+const TAP: &str = "baytap0";
 const SUBNET: &str = "10.89.0.0/24";
 
 fn executable() -> Option<OsString> {
-    env::var_os("RDOCKER_SLIRP4NETNS").filter(|path| !path.is_empty())
+    env::var_os("BAY_SLIRP4NETNS").filter(|path| !path.is_empty())
 }
 
 pub(super) struct Bootstrap {
@@ -86,7 +86,7 @@ pub(super) async fn initialize() -> io::Result<Vec<Ipv4Addr>> {
     if executable().is_none() {
         return Ok(Vec::new());
     }
-    let nameservers = rdocker_runtime::network::resolver_ipv4()?;
+    let nameservers = bay_runtime::network::resolver_ipv4()?;
     {
         let mut ready = io::stdout().lock();
         ready.write_all(&[1])?;
@@ -105,10 +105,10 @@ pub(super) async fn initialize() -> io::Result<Vec<Ipv4Addr>> {
     fs::write("/proc/sys/net/ipv4/ip_forward", "1\n")?;
     checked(StdCommand::new("iptables").args(["-P", "FORWARD", "DROP"]))?;
     checked(StdCommand::new("iptables").args([
-        "-A", "FORWARD", "-i", "rdbr0", "-o", "rdbr0", "-s", SUBNET, "-d", SUBNET, "-j", "ACCEPT",
+        "-A", "FORWARD", "-i", "baybr0", "-o", "baybr0", "-s", SUBNET, "-d", SUBNET, "-j", "ACCEPT",
     ]))?;
     checked(StdCommand::new("iptables").args([
-        "-A", "FORWARD", "-i", "rdbr0", "-o", TAP, "-s", SUBNET, "-j", "ACCEPT",
+        "-A", "FORWARD", "-i", "baybr0", "-o", TAP, "-s", SUBNET, "-j", "ACCEPT",
     ]))?;
     checked(StdCommand::new("iptables").args([
         "-A",
@@ -116,7 +116,7 @@ pub(super) async fn initialize() -> io::Result<Vec<Ipv4Addr>> {
         "-i",
         TAP,
         "-o",
-        "rdbr0",
+        "baybr0",
         "-d",
         SUBNET,
         "-m",

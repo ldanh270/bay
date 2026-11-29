@@ -1,5 +1,5 @@
 [package]
-name = "rdocker-runtime"
+name = "bay-runtime"
 version.workspace = true
 edition.workspace = true
 

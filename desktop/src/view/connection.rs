@@ -37,12 +37,12 @@ fn recovery_hint(error: &str) -> &'static str {
     {
         "Check the selected user's access to the engine socket and try again."
     } else if diagnostic.contains("not found") || diagnostic.contains("no such file") {
-        "Check the rdocker executable and socket paths in the selected distribution."
+        "Check the bay executable and socket paths in the selected distribution."
     } else if diagnostic.contains("daemon")
         || diagnostic.contains("refused")
         || diagnostic.contains("socket")
     {
-        "Start rdockerd and verify its Unix socket path."
+        "Start bayd and verify its Unix socket path."
     } else {
         "Check the engine is running, then verify the connection settings and retry."
     }
@@ -61,9 +61,9 @@ pub(super) fn active_profile(ui: &mut Ui, active: &Connection, installed: Option
         ui.set_min_width(ui.available_width());
         ui.label(RichText::new("Active profile").strong());
         ui.label(description(active)).on_hover_text("Distribution · user · socket");
-        ui.small(format!("rdocker executable: {}", active.client));
+        ui.small(format!("bay executable: {}", active.client));
         if installed.is_some() && cfg!(windows) {
-            ui.small("Keeping rdocker Desktop open holds the managed WSL session. Closing it may stop managed containers.");
+            ui.small("Keeping Bay Desktop open holds the managed WSL session. Closing it may stop managed containers.");
         }
     });
 }
@@ -81,7 +81,7 @@ pub(super) fn form(
     card()
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Connect to an rdockerd Unix socket.").color(MUTED));
+            ui.label(RichText::new("Connect to an bayd Unix socket.").color(MUTED));
             ui.separator();
             ui.add_enabled_ui(!busy, |ui| {
                 if cfg!(windows) {
@@ -89,27 +89,27 @@ pub(super) fn form(
                         ui,
                         "WSL distribution (optional)",
                         &mut draft.distro,
-                        "rdocker-native or default when blank",
+                        "bay or default when blank",
                     );
                     field(
                         ui,
                         "WSL user (optional)",
                         &mut draft.user,
-                        "rdocker or default when blank",
+                        "bay or default when blank",
                     );
                     ui.separator();
                 }
                 field(
                     ui,
-                    "rdocker executable",
+                    "bay executable",
                     &mut draft.client,
-                    "rdocker or an absolute Linux path",
+                    "bay or an absolute Linux path",
                 );
                 field(
                     ui,
                     "Unix socket (optional)",
                     &mut draft.socket,
-                    "/run/rdocker-native/rdocker.sock",
+                    "/run/bay/bay.sock",
                 );
             });
             if *draft != before {
@@ -157,6 +157,6 @@ mod tests {
     fn offline_guidance_matches_the_relevant_boundary() {
         assert!(recovery_hint("Wsl/E_ACCESSDENIED").contains("WSL 2"));
         assert!(recovery_hint("Permission denied: unix socket").contains("user"));
-        assert!(recovery_hint("Cannot connect to the rdockerd socket").contains("Start rdockerd"));
+        assert!(recovery_hint("Cannot connect to the bayd socket").contains("Start bayd"));
     }
 }

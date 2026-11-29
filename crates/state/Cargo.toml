@@ -1,5 +1,5 @@
 [package]
-name = "rdocker-state"
+name = "bay-state"
 version.workspace = true
 edition.workspace = true
 

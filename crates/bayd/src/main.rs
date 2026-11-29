@@ -7,7 +7,7 @@ async fn main() -> std::process::ExitCode {
     match linux::run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("rdockerd: {error}");
+            eprintln!("bayd: {error}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -15,6 +15,6 @@ async fn main() -> std::process::ExitCode {
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("rdockerd runs on Linux. Use Linux or a WSL 2 distro to start the daemon.");
+    eprintln!("bayd runs on Linux. Use Linux or a WSL 2 distro to start the daemon.");
     std::process::ExitCode::FAILURE
 }

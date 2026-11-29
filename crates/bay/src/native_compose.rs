@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use rdocker_compose::{LoadRequest, load_project};
+use bay_compose::{LoadRequest, load_project};
 
 pub fn config(args: &[OsString]) -> Option<Result<String, String>> {
     if args.first()? != "compose" {
@@ -91,8 +91,7 @@ fn render_config(options: Options<'_>, output: &[OsString]) -> Result<String, St
             project.canonical_json().map_err(|error| error.to_string())
         }
         _ => Err(
-            "rdocker compose config supports --format json, --services, --profiles and --quiet"
-                .into(),
+            "bay compose config supports --format json, --services, --profiles and --quiet".into(),
         ),
     }
 }

@@ -1,12 +1,12 @@
-use rdocker_images::{BlobStore, rootfs::apply_layer};
-use rdocker_runtime::{
+use bay_images::{BlobStore, rootfs::apply_layer};
+use bay_runtime::{
     Process,
     bundle::{
         BindMount, NetworkHook, SecurityOptions, UserNamespace, current_uid_gid_bounds,
         write_rootless_configured,
     },
 };
-use rdocker_state::{EndpointRecord, ImageRecord, Store};
+use bay_state::{EndpointRecord, ImageRecord, Store};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::os::{
@@ -48,7 +48,7 @@ impl Runtime {
         Ok(Self {
             root: root.to_owned(),
             daemon,
-            youki: env::var_os("RDOCKER_YOUKI").map_or_else(|| "youki".into(), PathBuf::from),
+            youki: env::var_os("BAY_YOUKI").map_or_else(|| "youki".into(), PathBuf::from),
             lifecycle_locks: Arc::default(),
         })
     }
@@ -449,7 +449,7 @@ async fn run(
         if let Some(check) = health
             && let Err(error) = check.watch(runtime, store, id).await
         {
-            eprintln!("rdockerd: healthcheck for {id} failed: {error}");
+            eprintln!("bayd: healthcheck for {id} failed: {error}");
         }
         std::future::pending::<io::Result<()>>().await
     };

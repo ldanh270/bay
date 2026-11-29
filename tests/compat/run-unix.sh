@@ -1,13 +1,13 @@
 #!/usr/bin/env sh
 set -eu
 
-daemon=${1:-target/debug/rdockerd}
-client=${2:-target/debug/rdocker}
-image=${RDOCKER_TEST_IMAGE:?set an OCI image reference pinned by digest}
+daemon=${1:-target/debug/bayd}
+client=${2:-target/debug/bay}
+image=${BAY_TEST_IMAGE:?set an OCI image reference pinned by digest}
 directory=$(mktemp -d)
 pid=''
 active_id=''
-export RDOCKER_HOST="unix://$directory/engine.sock"
+export BAY_HOST="unix://$directory/engine.sock"
 
 cleanup() {
     if [ -n "$pid" ]; then
@@ -49,7 +49,7 @@ status=0
 timeout 25 "$client" run --name probe-run --rm --pull=never --network=none --read-only \
     --cap-drop=ALL "$image" sh -c 'printf "pid=%s\n" "$$"; printf "diagnostic\n" >&2; exit 7' \
     > "$directory/stdout" 2> "$directory/stderr" || status=$?
-if [ "${RDOCKER_TEST_START_FAILURE:-0}" = 1 ]; then
+if [ "${BAY_TEST_START_FAILURE:-0}" = 1 ]; then
     cat "$directory/stderr" >&2
     test "$status" = 125
     grep -E 'OCI runtime did not start|unable to start container monitor|No such file' "$directory/stderr" >/dev/null
@@ -67,7 +67,7 @@ test "$(cat "$directory/stderr")" = 'diagnostic'
 check_removed
 printf 'Run wait, stdout, stderr, and auto-removal OK\n'
 
-if [ "${RDOCKER_TEST_BIND:-0}" = 1 ]; then
+if [ "${BAY_TEST_BIND:-0}" = 1 ]; then
     mkdir "$directory/bind"
     printf 'bind ready\n' > "$directory/bind/proof"
     actual=$(timeout 25 "$client" run --rm --pull=never --network=none --cap-drop=ALL \
@@ -87,7 +87,7 @@ if [ "${RDOCKER_TEST_BIND:-0}" = 1 ]; then
     printf 'Rootless read-only and writable bind mounts OK\n'
 fi
 
-if [ "${RDOCKER_TEST_VOLUME:-0}" = 1 ]; then
+if [ "${BAY_TEST_VOLUME:-0}" = 1 ]; then
     "$client" volume create --label com.docker.compose.project=fixture fixture-data >/dev/null
     volume='type=volume,src=fixture-data,dst=/data,volume-nocopy'
     timeout 25 "$client" run --rm --pull=never --network=none --cap-drop=ALL \
@@ -100,7 +100,7 @@ if [ "${RDOCKER_TEST_VOLUME:-0}" = 1 ]; then
     printf 'Named volume preserved data across container recreation\n'
 fi
 
-if [ "${RDOCKER_TEST_STOP:-0}" = 1 ]; then
+if [ "${BAY_TEST_STOP:-0}" = 1 ]; then
     check_stop() {
         expected=$1
         shift
@@ -109,7 +109,7 @@ if [ "${RDOCKER_TEST_STOP:-0}" = 1 ]; then
         shift 2
         active_id=$(timeout 25 "$client" run -d --name probe-stop --pull=never --network=none \
             --read-only --cap-drop=ALL --stop-timeout="$stop_timeout" --stop-signal="$stop_signal" \
-            "$image" sh -c 'trap "exit 42" USR1; trap "" TERM; echo ready; while :; do sleep 0.1; done' rdocker-stop)
+            "$image" sh -c 'trap "exit 42" USR1; trap "" TERM; echo ready; while :; do sleep 0.1; done' bay-stop)
         attempts=0
         until "$client" logs "$active_id" | grep -qx ready; do
             attempts=$((attempts + 1))
@@ -134,7 +134,7 @@ if [ "${RDOCKER_TEST_STOP:-0}" = 1 ]; then
     printf 'Stop honored the configured signal, persisted timeout, and CLI override\n'
 fi
 
-if [ "${RDOCKER_TEST_CONTAINER_RESTART:-0}" = 1 ]; then
+if [ "${BAY_TEST_CONTAINER_RESTART:-0}" = 1 ]; then
     wait_for_boots() {
         expected_boots=$1
         attempts=0
@@ -146,12 +146,12 @@ if [ "${RDOCKER_TEST_CONTAINER_RESTART:-0}" = 1 ]; then
     }
     active_id=$(timeout 25 "$client" run -d --name probe-container-restart --pull=never --network=none \
         --cap-drop=ALL --stop-timeout=2 --stop-signal=SIGTERM "$image" sh -c '
-        [ ! -e /root/rdocker-restart ] || echo preserved
-        touch /root/rdocker-restart
+        [ ! -e /root/bay-restart ] || echo preserved
+        touch /root/bay-restart
         trap "echo stopped; exit 42" USR1
         trap "" TERM
         echo boot
-        while :; do sleep 0.1; done' rdocker-container-restart)
+        while :; do sleep 0.1; done' bay-container-restart)
     wait_for_boots 1
     timeout 10 "$client" restart --signal=SIGUSR1 --timeout=2 probe-container-restart >/dev/null
     wait_for_boots 2
@@ -173,13 +173,13 @@ if [ "${RDOCKER_TEST_CONTAINER_RESTART:-0}" = 1 ]; then
     printf 'Container restart preserved identity, filesystem and logs, and honored signal and timeout overrides\n'
 fi
 
-if [ "${RDOCKER_TEST_RESTART:-0}" = 1 ]; then
+if [ "${BAY_TEST_RESTART:-0}" = 1 ]; then
     active_id=$(timeout 25 "$client" run -d --name probe-restart --pull=never --network=none --read-only \
-        --cap-drop=ALL "$image" sh -c 'sleep 4; printf "pid=%s\n" "$$"; printf "diagnostic\n" >&2; exit 7' rdocker-hold)
+        --cap-drop=ALL "$image" sh -c 'sleep 4; printf "pid=%s\n" "$$"; printf "diagnostic\n" >&2; exit 7' bay-hold)
     test "$("$client" inspect "$active_id" --format '{{.State.Running}}')" = true
-    if [ "${RDOCKER_TEST_EXEC:-0}" = 1 ]; then
+    if [ "${BAY_TEST_EXEC:-0}" = 1 ]; then
         exec_status=0
-        timeout 15 "$client" exec "$active_id" sh -c 'printf "exec-stdout\n"; printf "exec-stderr\n" >&2; exit 13' rdocker-exec \
+        timeout 15 "$client" exec "$active_id" sh -c 'printf "exec-stdout\n"; printf "exec-stderr\n" >&2; exit 13' bay-exec \
             > "$directory/exec-stdout" 2> "$directory/exec-stderr" || exec_status=$?
         if [ "$exec_status" != 13 ]; then
             cat "$directory/exec-stderr" >&2
@@ -204,10 +204,10 @@ if [ "${RDOCKER_TEST_RESTART:-0}" = 1 ]; then
     printf 'Detached wait and logs survived Engine restart\n'
 fi
 
-if [ "${RDOCKER_TEST_FIXTURE_FAILURE:-0}" = 1 ]; then
+if [ "${BAY_TEST_FIXTURE_FAILURE:-0}" = 1 ]; then
     status=0
     timeout 25 "$client" run --rm --name probe-fail --pull=never --network=none "$image" \
-        sh -c 'exit 77' rdocker-start-fail > "$directory/stdout" 2> "$directory/stderr" || status=$?
+        sh -c 'exit 77' bay-start-fail > "$directory/stdout" 2> "$directory/stderr" || status=$?
     test "$status" = 125
     grep -F 'fixture refused startup' "$directory/stderr" >/dev/null
     check_removed

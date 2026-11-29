@@ -14,10 +14,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use bay_runtime::{Process, ProcessOptions};
+use bay_state::{ContainerRecord, Store};
 use filters::ListFilters;
 use futures_util::{StreamExt, stream as futures_stream};
-use rdocker_runtime::{Process, ProcessOptions};
-use rdocker_state::{ContainerRecord, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, io, sync::Arc, time::Duration};
@@ -130,9 +130,7 @@ async fn create(
         Ok(id) => id,
         Err(_) => return respond(internal("unable to generate container ID")),
     };
-    let name = options
-        .name
-        .unwrap_or_else(|| format!("rdocker-{}", &id[..12]));
+    let name = options.name.unwrap_or_else(|| format!("bay-{}", &id[..12]));
     if !names::valid(&name) {
         return respond(invalid("invalid container name"));
     }
@@ -160,7 +158,7 @@ async fn create(
             let endpoint = network
                 .map(|network| network.attach(&state.store, &id))
                 .transpose()?;
-            let security = rdocker_runtime::bundle::SecurityOptions {
+            let security = bay_runtime::bundle::SecurityOptions {
                 cap_drop: host["CapDrop"]
                     .as_array()
                     .into_iter()

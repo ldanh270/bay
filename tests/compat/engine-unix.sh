@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
 set -eu
 
-daemon=${1:-target/debug/rdockerd}
-client=${2:-target/debug/rdocker}
+daemon=${1:-target/debug/bayd}
+client=${2:-target/debug/bay}
 directory=$(mktemp -d)
 pid=''
-export RDOCKER_HOST="unix://$directory/engine.sock"
+export BAY_HOST="unix://$directory/engine.sock"
 
 cleanup() {
     if [ -n "$pid" ]; then
@@ -37,29 +37,29 @@ stop() {
 }
 
 start
-test "$("$client" version --format '{{.Server.Platform.Name}}')" = rdocker
+test "$("$client" version --format '{{.Server.Platform.Name}}')" = bay
 test "$("$client" info --format '{{.OSType}}')" = linux
 engine_id=$("$client" info --format '{{.ID}}')
 test -n "$engine_id"
-if [ -n "${RDOCKER_TEST_IMAGE:-}" ]; then
-    "$client" pull "$RDOCKER_TEST_IMAGE"
-    test "$("$client" image inspect "$RDOCKER_TEST_IMAGE" --format '{{.Os}}')" = linux
+if [ -n "${BAY_TEST_IMAGE:-}" ]; then
+    "$client" pull "$BAY_TEST_IMAGE"
+    test "$("$client" image inspect "$BAY_TEST_IMAGE" --format '{{.Os}}')" = linux
 fi
 stop
 start
 test "$engine_id" = "$("$client" info --format '{{.ID}}')"
-if [ -n "${RDOCKER_TEST_IMAGE:-}" ]; then
-    test "$("$client" image inspect "$RDOCKER_TEST_IMAGE" --format '{{.Os}}')" = linux
-    "$client" image ls --all --digests --format '{{.Digest}}' | grep -F -- "${RDOCKER_TEST_IMAGE#*@}"
-    "$client" tag "$RDOCKER_TEST_IMAGE" rdocker-fixture:verify
-    test "$("$client" image inspect rdocker-fixture:verify --format '{{.Id}}')" = \
-        "$("$client" image inspect "$RDOCKER_TEST_IMAGE" --format '{{.Id}}')"
-    if [ "${RDOCKER_TEST_EXPORT:-0}" = 1 ]; then
-        "$client" tag "$RDOCKER_TEST_IMAGE" rdocker-fixture:second
-        "$client" tag "$RDOCKER_TEST_IMAGE" rdocker-alias:unused
-        "$client" save -o "$directory/repository.tar" rdocker-fixture
-        "$client" save rdocker-fixture:verify rdocker-fixture:verify > "$directory/tag.tar"
-        config_id=$("$client" image inspect rdocker-fixture:verify --format '{{.Id}}')
+if [ -n "${BAY_TEST_IMAGE:-}" ]; then
+    test "$("$client" image inspect "$BAY_TEST_IMAGE" --format '{{.Os}}')" = linux
+    "$client" image ls --all --digests --format '{{.Digest}}' | grep -F -- "${BAY_TEST_IMAGE#*@}"
+    "$client" tag "$BAY_TEST_IMAGE" bay-fixture:verify
+    test "$("$client" image inspect bay-fixture:verify --format '{{.Id}}')" = \
+        "$("$client" image inspect "$BAY_TEST_IMAGE" --format '{{.Id}}')"
+    if [ "${BAY_TEST_EXPORT:-0}" = 1 ]; then
+        "$client" tag "$BAY_TEST_IMAGE" bay-fixture:second
+        "$client" tag "$BAY_TEST_IMAGE" bay-alias:unused
+        "$client" save -o "$directory/repository.tar" bay-fixture
+        "$client" save bay-fixture:verify bay-fixture:verify > "$directory/tag.tar"
+        config_id=$("$client" image inspect bay-fixture:verify --format '{{.Id}}')
         python3 - "$directory" "$config_id" <<'PY'
 import hashlib
 import json
@@ -69,8 +69,8 @@ import tarfile
 
 directory = pathlib.Path(sys.argv[1])
 for name, tags in (
-    ("repository.tar", ["rdocker-fixture:second", "rdocker-fixture:verify"]),
-    ("tag.tar", ["rdocker-fixture:verify"]),
+    ("repository.tar", ["bay-fixture:second", "bay-fixture:verify"]),
+    ("tag.tar", ["bay-fixture:verify"]),
 ):
     with tarfile.open(directory / name) as archive:
         (image,) = json.load(archive.extractfile("manifest.json"))
@@ -82,15 +82,15 @@ for name, tags in (
         paths = archive.getnames()
         assert len(paths) == len(set(paths)), paths
 PY
-        if "$client" save rdocker-fixture:verify rdocker-fixture:missing > "$directory/missing.tar"; then
+        if "$client" save bay-fixture:verify bay-fixture:missing > "$directory/missing.tar"; then
             printf 'Image save succeeded with an unknown tag\n' >&2
             exit 1
         fi
         test ! -s "$directory/missing.tar"
         printf 'Image save preserved the config ID, repository tags and layer references\n'
     fi
-    "$client" rmi rdocker-fixture:verify
-    "$client" image inspect "$RDOCKER_TEST_IMAGE" --format '{{.Id}}' >/dev/null
+    "$client" rmi bay-fixture:verify
+    "$client" image inspect "$BAY_TEST_IMAGE" --format '{{.Id}}' >/dev/null
 fi
 stop
 printf 'Unix socket, API negotiation and persistent engine ID OK\n'

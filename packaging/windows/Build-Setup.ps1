@@ -66,29 +66,29 @@ try {
     & cargo build --manifest-path desktop/Cargo.toml --target-dir desktop/target @cargoFlags
     if ($LASTEXITCODE -ne 0) { throw 'Windows desktop build failed.' }
 
-    & cargo build -p rdocker --target-dir target/setup-windows @cargoFlags
+    & cargo build -p bay --target-dir target/setup-windows @cargoFlags
     if ($LASTEXITCODE -ne 0) { throw 'Windows CLI build failed.' }
 
     & wsl.exe @wsl /bin/sh ./packaging/windows/build-linux.sh $LinuxCargo $linuxOutput @cargoFlags
     if ($LASTEXITCODE -ne 0) { throw 'Linux client and daemon build failed.' }
 
     New-Item -ItemType Directory -Force -Path $output | Out-Null
-    $name = if ($Qa) { 'rdocker-native-setup-qa-x64.exe' } else { 'rdocker-native-setup-x64.exe' }
+    $name = if ($Qa) { 'bay-setup-qa-x64.exe' } else { 'bay-setup-x64.exe' }
     $setup = Join-Path $output $name
     $compiler = Get-NsisCompiler
     $youki = Get-YoukiPayload
     $linux = Join-Path $repo $linuxOutput
     $nsisArgs = @(
         '/V2', "/DSETUP_FILE=$setup",
-        "/DWINDOWS_APP=$(Join-Path $repo 'desktop/target/release/rdocker-desktop.exe')",
-        "/DWINDOWS_CLIENT=$(Join-Path $repo 'target/setup-windows/release/rdocker.exe')",
-        "/DLINUX_CLIENT=$(Join-Path $linux 'rdocker')",
-        "/DLINUX_DAEMON=$(Join-Path $linux 'rdockerd')",
+        "/DWINDOWS_APP=$(Join-Path $repo 'desktop/target/release/bay-desktop.exe')",
+        "/DWINDOWS_CLIENT=$(Join-Path $repo 'target/setup-windows/release/bay.exe')",
+        "/DLINUX_CLIENT=$(Join-Path $linux 'bay')",
+        "/DLINUX_DAEMON=$(Join-Path $linux 'bayd')",
         "/DYOUKI=$(Join-Path $youki 'youki')",
         "/DYOUKI_LICENSE=$(Join-Path $youki 'LICENSE')"
     )
     if ($Qa) { $nsisArgs += '/DQA_BUILD' }
-    & $compiler @nsisArgs (Join-Path $PSScriptRoot 'rdocker.nsi')
+    & $compiler @nsisArgs (Join-Path $PSScriptRoot 'bay.nsi')
     if ($LASTEXITCODE -ne 0) { throw 'Windows setup packaging failed.' }
     Write-Host "Built $setup"
 } finally {

@@ -3,7 +3,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use rdocker_state::Store;
+use bay_state::Store;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ pub struct EngineState {
     pub store: Arc<Store>,
     pub id: Arc<str>,
     #[cfg(target_os = "linux")]
-    pub blobs: rdocker_images::BlobStore,
+    pub blobs: bay_images::BlobStore,
     #[cfg(target_os = "linux")]
     pub runtime: Option<Runtime>,
 }
@@ -56,7 +56,7 @@ pub fn router(state: EngineState) -> Router {
     Router::new()
         .merge(engine.clone())
         .nest(&format!("/v{API_VERSION}"), engine)
-        .nest("/rdocker/v1", native)
+        .nest("/bay/v1", native)
         .fallback(unknown_route)
         .with_state(state)
 }
@@ -71,7 +71,7 @@ async fn ping() -> (HeaderMap, &'static str) {
 
 async fn version() -> Json<Value> {
     Json(json!({
-        "Platform": { "Name": "rdocker" },
+        "Platform": { "Name": "bay" },
         "Components": [{ "Name": "Engine", "Version": env!("CARGO_PKG_VERSION") }],
         "Version": env!("CARGO_PKG_VERSION"),
         "ApiVersion": API_VERSION,
@@ -102,7 +102,7 @@ async fn info(State(state): State<EngineState>) -> Response {
         .count();
     Json(json!({
         "ID": state.id.as_ref(),
-        "Name": "rdocker",
+        "Name": "bay",
         "Containers": containers.len(),
         "ContainersRunning": running,
         "ContainersPaused": 0,

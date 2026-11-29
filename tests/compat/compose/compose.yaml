@@ -15,7 +15,7 @@ services:
         until test -e /tmp/finish; do sleep 0.1; done
         echo follow-live
     environment:
-      GREETING: ${RDOCKER_FIXTURE_GREETING:?provide a fixture greeting}
+      GREETING: ${BAY_FIXTURE_GREETING:?provide a fixture greeting}
     volumes:
       - data:/data
     healthcheck:

@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
 set -eu
 
-daemon=${1:-target/debug/rdockerd}
+daemon=${1:-target/debug/bayd}
 work=$(mktemp -d)
 pid=
 egress_server=
-image=${RDOCKER_TEST_IMAGE:-alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a}
+image=${BAY_TEST_IMAGE:-alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a}
 
 api() {
     curl --fail-with-body -sS --max-time 90 --unix-socket "$work/engine.sock" --header 'Content-Type: application/json' "$@"
@@ -143,7 +143,7 @@ create_container isolated testing-peer '! nslookup app'
 api -X POST http://localhost/containers/isolated/start
 wait_success isolated
 
-if [ -n "${RDOCKER_SLIRP4NETNS:-}" ]; then
+if [ -n "${BAY_SLIRP4NETNS:-}" ]; then
     python3 - >"$work/egress-address" <<'PY' &
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
@@ -192,6 +192,6 @@ api -X POST 'http://localhost/containers/conflicting/stop?t=0'
 api -X POST http://localhost/containers/web/start
 test "$(curl -fsS --retry 5 --retry-all-errors --retry-delay 1 --max-time 1 "http://127.0.0.1:$port/")" = bridge-ready
 printf '\nRootless bridge, project DNS isolation and localhost TCP/UDP publication passed\n'
-if [ -n "${RDOCKER_SLIRP4NETNS:-}" ]; then
+if [ -n "${BAY_SLIRP4NETNS:-}" ]; then
     printf 'Opt-in outbound TCP and DNS with host loopback blocked passed\n'
 fi

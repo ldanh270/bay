@@ -1,0 +1,20 @@
+[Unit]
+Description=bay managed rootless engine
+Requires=dbus.service
+After=dbus.service
+
+[Service]
+Type=exec
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/bay/bus
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=BAY_YOUKI=/usr/local/libexec/youki
+Environment=BAY_SLIRP4NETNS=/usr/bin/slirp4netns
+ExecStartPre=/usr/bin/rm -f /run/bay/bay.sock
+ExecStart=/usr/bin/unshare --user --map-root-user --map-auto -- /usr/local/libexec/bayd --socket /run/bay/bay.sock --data-root %h/.local/state/bay
+Restart=on-failure
+RestartSec=2s
+Delegate=yes
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

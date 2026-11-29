@@ -9,33 +9,33 @@ SetCompressor /SOLID lzma
 !include nsDialogs.nsh
 
 !ifdef QA_BUILD
-  !define PRODUCT "rdocker Desktop Native QA"
-  !define DISTRO "rdocker-native-installer-qa"
+  !define PRODUCT "Bay Desktop QA"
+  !define DISTRO "bay-installer-qa"
   !define ENGINE_DIR "$INSTDIR\engine"
   !define ENGINE_FLAGS "-ExistingWslOnly"
-  !define PATH_FLAGS '-RegistryKey "Software\rdocker\InstallerNativeQA\Environment"'
+  !define PATH_FLAGS '-RegistryKey "Software\bay\InstallerQA\Environment"'
 !else
-  !define PRODUCT "rdocker Desktop Native"
-  !define DISTRO "rdocker-native"
-  !define ENGINE_DIR "$LOCALAPPDATA\rdocker\native-engine"
+  !define PRODUCT "Bay Desktop"
+  !define DISTRO "bay"
+  !define ENGINE_DIR "$LOCALAPPDATA\bay\engine"
   !define ENGINE_FLAGS ""
   !define PATH_FLAGS ""
 !endif
 
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\rdocker-native"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\bay"
 Name "${PRODUCT}"
 OutFile "${SETUP_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 ShowInstDetails show
 Var PathStatus
 
-!define MUI_WELCOMEPAGE_TEXT "Setup creates a private WSL 2 distribution for rdocker, rdockerd and Youki. The first installation needs an internet connection. Windows may request administrator access to enable WSL."
+!define MUI_WELCOMEPAGE_TEXT "Setup creates a private WSL 2 distribution for bay, bayd and Youki. The first installation needs an internet connection. Windows may request administrator access to enable WSL."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\rdocker-desktop.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Open rdocker Desktop"
-!define MUI_FINISHPAGE_TEXT "rdocker Desktop is installed.$\r$\n$\r$\n$PathStatus"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\bay-desktop.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Open Bay Desktop"
+!define MUI_FINISHPAGE_TEXT "Bay Desktop is installed.$\r$\n$\r$\n$PathStatus"
 !define MUI_FINISHPAGE_TEXT_LARGE
 !insertmacro MUI_PAGE_FINISH
 UninstPage custom un.ConfirmRemoval
@@ -71,16 +71,16 @@ Function ShowEngineSetupError
       StrCpy $2 "Setup could not use the existing '${DISTRO}' WSL distribution. Check the registered location in the log. Back up the existing distribution before moving it or changing its registration."
       ${Break}
     ${Case} 26
-      StrCpy $2 "rdockerd or Youki could not be configured. Check the log for the failing package or WSL command, then rerun Setup."
+      StrCpy $2 "bayd or Youki could not be configured. Check the log for the failing package or WSL command, then rerun Setup."
       ${Break}
     ${Case} 27
-      StrCpy $2 "The private rdocker engine did not start. Check the service error in the log, then rerun Setup."
+      StrCpy $2 "The private bay engine did not start. Check the service error in the log, then rerun Setup."
       ${Break}
     ${Case} 28
       StrCpy $2 "Setup could not save the Desktop and CLI connection settings. Check that you can write to the install folder, then rerun Setup."
       ${Break}
     ${Case} 29
-      StrCpy $2 "The selected install folder is already assigned to another rdocker distribution. Choose a separate folder for ${PRODUCT}."
+      StrCpy $2 "The selected install folder is already assigned to another bay distribution. Choose a separate folder for ${PRODUCT}."
       ${Break}
     ${Default}
       StrCpy $2 "Setup could not prepare the private WSL engine. Check the setup details, then rerun Setup."
@@ -97,14 +97,14 @@ Function ShowEngineSetupError
 FunctionEnd
 
 Function un.ConfirmRemoval
-  !insertmacro MUI_HEADER_TEXT "Uninstall rdocker Desktop" "Review what remains on this PC."
+  !insertmacro MUI_HEADER_TEXT "Uninstall Bay Desktop" "Review what remains on this PC."
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
     Abort
   ${EndIf}
 
-  ${NSD_CreateLabel} 0 0 100% 25u "Uninstall removes rdocker Desktop, the Windows CLI, and their Start menu shortcuts."
+  ${NSD_CreateLabel} 0 0 100% 25u "Uninstall removes Bay Desktop, the Windows CLI, and their Start menu shortcuts."
   Pop $0
   ${NSD_CreateLabel} 0 26u 100% 28u "The WSL distribution '${DISTRO}' and its images, containers, and volumes stay on this PC for reuse. Its virtual disk is stored in:"
   Pop $0
@@ -127,19 +127,19 @@ Function un.OpenWslDataGuide
   ExecShell "open" "https://learn.microsoft.com/windows/wsl/basic-commands#export-a-distribution"
 FunctionEnd
 
-Section "rdocker Desktop"
+Section "Bay Desktop"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "Install-Engine.ps1"
   File "configure-engine.sh"
   File "managed-client.sh"
-  File "rdocker-native.service"
-  File "rdocker-native-runtime.conf"
-  File "rdocker-native-user.conf"
-  File "rdocker-native-dbus.conf"
+  File "bay.service"
+  File "bay-runtime.conf"
+  File "bay-user.conf"
+  File "bay-dbus.conf"
   File "start-engine.sh"
-  File /oname=rdocker-linux "${LINUX_CLIENT}"
-  File /oname=rdockerd-linux "${LINUX_DAEMON}"
+  File /oname=bay-linux "${LINUX_CLIENT}"
+  File /oname=bayd-linux "${LINUX_DAEMON}"
   File /oname=youki "${YOUKI}"
   File /oname=youki-LICENSE "${YOUKI_LICENSE}"
 
@@ -159,21 +159,21 @@ Section "rdocker Desktop"
     Abort
   ${EndIf}
 
-  DetailPrint "Install rdocker Desktop and the Windows CLI"
+  DetailPrint "Install Bay Desktop and the Windows CLI"
   SetOutPath "$INSTDIR"
-  File /oname=rdocker-desktop.exe "${WINDOWS_APP}"
-  File /oname=rdocker.exe "${WINDOWS_CLIENT}"
+  File /oname=bay-desktop.exe "${WINDOWS_APP}"
+  File /oname=bay.exe "${WINDOWS_CLIENT}"
   File /oname=youki-LICENSE "${YOUKI_LICENSE}"
-  File "Open-rdocker-PowerShell.cmd"
+  File "Open-Bay-PowerShell.cmd"
   File "Update-UserPath.ps1"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   !ifndef QA_BUILD
     DetailPrint "Register Start menu shortcuts and Installed apps"
-    CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\rdocker-desktop.exe"
-    CreateShortcut "$SMPROGRAMS\rdocker PowerShell Native.lnk" "$INSTDIR\Open-rdocker-PowerShell.cmd"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\bay-desktop.exe"
+    CreateShortcut "$SMPROGRAMS\Bay PowerShell.lnk" "$INSTDIR\Open-Bay-PowerShell.cmd"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\rdocker-desktop.exe"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\bay-desktop.exe"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
@@ -186,10 +186,10 @@ Section "rdocker Desktop"
     !ifndef QA_BUILD
       SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
     !endif
-    StrCpy $PathStatus "Open rdocker PowerShell Native from the Start menu, or open a new terminal application to run rdocker in your usual shell."
+    StrCpy $PathStatus "Open Bay PowerShell from the Start menu, or open a new terminal application to run bay in your usual shell."
   ${Else}
-    DetailPrint "Windows PATH could not be updated ($1). The desktop and the rdocker PowerShell launcher are available."
-    StrCpy $PathStatus "Windows PATH could not be updated. Open rdocker PowerShell Native from the Start menu or run Open-rdocker-PowerShell.cmd in the install folder. See setup.log and rerun Setup to retry."
+    DetailPrint "Windows PATH could not be updated ($1). The desktop and the Bay PowerShell launcher are available."
+    StrCpy $PathStatus "Windows PATH could not be updated. Open Bay PowerShell from the Start menu or run Open-Bay-PowerShell.cmd in the install folder. See setup.log and rerun Setup to retry."
   ${EndIf}
 SectionEnd
 
@@ -200,23 +200,23 @@ Section "Uninstall"
   nsExec::ExecToLog '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-UserPath.ps1" -InstallDirectory "$INSTDIR" ${PATH_FLAGS} -Remove'
   Pop $1
   ${If} $1 != "0"
-    MessageBox MB_ICONSTOP "Could not remove rdocker from your Windows PATH. Remove '$INSTDIR' from your user Path in Windows Environment Variables, then try again." /SD IDOK
+    MessageBox MB_ICONSTOP "Could not remove bay from your Windows PATH. Remove '$INSTDIR' from your user Path in Windows Environment Variables, then try again." /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
   !ifndef QA_BUILD
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
     Delete "$SMPROGRAMS\${PRODUCT}.lnk"
-    Delete "$SMPROGRAMS\rdocker PowerShell Native.lnk"
+    Delete "$SMPROGRAMS\Bay PowerShell.lnk"
     DeleteRegKey HKCU "${UNINSTALL_KEY}"
   !endif
-  Delete "$INSTDIR\rdocker-desktop.exe"
-  Delete "$INSTDIR\Open-rdocker-PowerShell.cmd"
+  Delete "$INSTDIR\bay-desktop.exe"
+  Delete "$INSTDIR\Open-Bay-PowerShell.cmd"
   Delete "$INSTDIR\Update-UserPath.ps1"
-  Delete "$INSTDIR\rdocker.exe"
+  Delete "$INSTDIR\bay.exe"
   Delete "$INSTDIR\youki-LICENSE"
-  Delete "$INSTDIR\rdocker.wsl-distro"
-  Delete "$INSTDIR\rdocker-desktop.connection.json"
+  Delete "$INSTDIR\bay.wsl-distro"
+  Delete "$INSTDIR\bay-desktop.connection.json"
   Delete "$INSTDIR\setup.log"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

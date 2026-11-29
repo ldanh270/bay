@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$InstallDirectory,
     [Parameter(Mandatory)][string]$EngineDirectory,
-    [Parameter(Mandatory)][ValidatePattern('^rdocker-native(?:-[a-z0-9-]+)?$')][string]$Distribution,
+    [Parameter(Mandatory)][ValidatePattern('^bay(?:-[a-z0-9-]+)?$')][string]$Distribution,
     [switch]$ExistingWslOnly
 )
 
@@ -12,8 +12,8 @@ $wsl = Join-Path $env:WINDIR 'System32\wsl.exe'
 $registrationKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 $rootfsUrl = 'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'
 $rootfsSha256 = 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'
-$profilePath = Join-Path $InstallDirectory 'rdocker-desktop.connection.json'
-$distributionMarker = Join-Path $InstallDirectory 'rdocker.wsl-distro'
+$profilePath = Join-Path $InstallDirectory 'bay-desktop.connection.json'
+$distributionMarker = Join-Path $InstallDirectory 'bay.wsl-distro'
 $logPath = Join-Path $InstallDirectory 'setup.log'
 
 function Get-WslDistribution {
@@ -67,10 +67,10 @@ function Set-SetupStage([int]$FailureCode, [string]$Name) {
 # The installer uses these exit codes to show stage-specific recovery steps.
 $transcriptStarted = $false
 try {
-    Set-SetupStage 29 'Check the installation folder for another rdocker profile'
+    Set-SetupStage 29 'Check the installation folder for another bay profile'
     if ((Test-Path -LiteralPath $distributionMarker -PathType Leaf) -and
         ([IO.File]::ReadAllText($distributionMarker).Trim() -ne $Distribution)) {
-        throw 'The selected folder already belongs to another rdocker installation.'
+        throw 'The selected folder already belongs to another bay installation.'
     }
 
     Set-SetupStage 20 'Create the setup log'
@@ -113,21 +113,21 @@ try {
     Set-SetupStage 25 "Check the location of the WSL distribution '$Distribution'"
     Assert-EngineDirectory $registration
 
-    Set-SetupStage 26 'Configure rdockerd and Youki'
+    Set-SetupStage 26 'Configure bayd and Youki'
     Invoke-Wsl @('--distribution', $Distribution, '--user', 'root', '--cd', $PSScriptRoot, `
         '--exec', '/bin/sh', './configure-engine.sh')
-    & $wsl --distribution $Distribution --user root --cd / --exec mountpoint -q /run/rdocker-native
+    & $wsl --distribution $Distribution --user root --cd / --exec mountpoint -q /run/bay
     if ($LASTEXITCODE -ne 0) { Invoke-Wsl @('--terminate', $Distribution) }
 
-    Set-SetupStage 27 'Start and check the private rdocker engine'
+    Set-SetupStage 27 'Start and check the private bay engine'
     Invoke-Wsl @('--distribution', $Distribution, '--user', 'root', '--cd', $PSScriptRoot, `
         '--exec', '/bin/sh', './start-engine.sh')
     Set-SetupStage 28 'Save the Desktop and CLI connection settings'
     $profile = @{
         distro = $Distribution
-        user = 'rdocker'
-        client = '/usr/local/bin/rdocker'
-        socket = '/run/rdocker-native/rdocker.sock'
+        user = 'bay'
+        client = '/usr/local/bin/bay'
+        socket = '/run/bay/bay.sock'
     }
     [IO.File]::WriteAllText($profilePath, ($profile | ConvertTo-Json))
     [IO.File]::WriteAllText($distributionMarker, $Distribution)

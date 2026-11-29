@@ -1,4 +1,4 @@
-"""Reusable acceptance checks against Docker or an rdocker endpoint."""
+"""Reusable acceptance checks against Docker or an bay endpoint."""
 
 import argparse
 import json
@@ -35,19 +35,19 @@ def compose_args(project, *files):
 
 def check_config(client, reference):
     env = os.environ.copy()
-    for key in ("RDOCKER_FIXTURE_GREETING", "RDOCKER_FIXTURE_EMPTY", "COMPOSE_PROFILES"):
+    for key in ("BAY_FIXTURE_GREETING", "BAY_FIXTURE_EMPTY", "COMPOSE_PROFILES"):
         env.pop(key, None)
-    env["RDOCKER_FIXTURE_EMPTY"] = ""
+    env["BAY_FIXTURE_EMPTY"] = ""
     fixtures = (
-        ("main", compose_args("rdocker-config", "compose.yaml", "override.yaml", "build.yaml")),
-        ("profiles", [*compose_args("rdocker-config", "config.yaml"), "--profile", "tools"]),
+        ("main", compose_args("bay-config", "compose.yaml", "override.yaml", "build.yaml")),
+        ("profiles", [*compose_args("bay-config", "config.yaml"), "--profile", "tools"]),
     )
     for name, args in fixtures:
         command = [*args, "config", "--format", "json"]
         model = json.loads(invoke(client, *command, env=env))
         if name == "main":
             check(model["services"]["probe"]["environment"],
-                  {"GREETING": "rdocker-fixture", "EXTRA": "merged"}, "interpolation and overrides")
+                  {"GREETING": "bay-fixture", "EXTRA": "merged"}, "interpolation and overrides")
             check(model["services"]["artifact"]["build"]["network"], "none", "build network")
         else:
             check(set(model["services"]), {"primary", "tool"}, "profile and local include")
@@ -70,18 +70,18 @@ def check_config(client, reference):
         if reference:
             expected = json.loads(invoke(reference, *command, env=env))
             check(model, expected, f"normalized config for {name} matches reference")
-    profiles = compose_args("rdocker-config", "config.yaml")
+    profiles = compose_args("bay-config", "config.yaml")
     check(invoke(client, *profiles, "config", "--profiles", env=env), "tools", "declared profiles")
     check(invoke(client, *profiles, "config", "--services", env=env), "primary", "default services")
-    overrides = compose_args("rdocker-config", "config.yaml", "config-override.yaml")
+    overrides = compose_args("bay-config", "config.yaml", "config-override.yaml")
     primary = json.loads(invoke(client, *overrides, "config", "--format", "json", env=env))["services"]["primary"]
     check("volumes" in primary, False, "reset removes inherited volumes")
     check(primary["ports"], [{"mode": "ingress", "target": 81, "published": "18081", "protocol": "tcp"}],
           "override replaces inherited ports")
-    extends = compose_args("rdocker-config", "config-extends.yaml")
+    extends = compose_args("bay-config", "config-extends.yaml")
     extended = json.loads(invoke(client, *extends, "config", "--format", "json", env=env))["services"]
     check(set(extended), {"inherited"}, "extends does not import another project as services")
-    check(extended["inherited"]["labels"], {"test.rdocker.inherited": "true"}, "extends inherits labels")
+    check(extended["inherited"]["labels"], {"test.bay.inherited": "true"}, "extends inherits labels")
     check(extended["inherited"]["restart"], "unless-stopped", "service overrides an extended value")
     print("config OK (overrides, interpolation, build, profiles and include)")
 
@@ -100,7 +100,7 @@ def check_follow(client, compose):
         reader = Thread(target=relay_output, daemon=True)
         reader.start()
         try:
-            check(lines.get(timeout=15), "rdocker-fixture", "follow replays existing output")
+            check(lines.get(timeout=15), "bay-fixture", "follow replays existing output")
             check(process.poll(), None, "follow is still attached")
             invoke(client, *compose, "exec", "-T", "probe", "touch", "/tmp/finish")
             check(lines.get(timeout=15), "follow-live", "follow receives new output")
@@ -136,11 +136,11 @@ def main():
     if args.level == "run":
         return
 
-    project = f"rdocker-compat-{uuid.uuid4().hex[:12]}"
+    project = f"bay-compat-{uuid.uuid4().hex[:12]}"
     compose = compose_args(project, "compose.yaml", "override.yaml")
     model = json.loads(invoke(client, *compose, "config", "--format", "json"))
     check(model["services"]["probe"]["environment"],
-          {"GREETING": "rdocker-fixture", "EXTRA": "merged"}, "Compose interpolation and overrides")
+          {"GREETING": "bay-fixture", "EXTRA": "merged"}, "Compose interpolation and overrides")
     invoke(client, *compose, "pull", "--policy", "missing")
     try:
         invoke(client, *compose, "up", "-d", "--wait", "--wait-timeout", "25", "--pull", "never")
@@ -171,7 +171,7 @@ def main():
     invoke(client, *build, "build")
     try:
         check(invoke(client, "run", "--rm", "--pull=never", "--network=none", image),
-              "rdocker-built", "built image loaded into the selected engine")
+              "bay-built", "built image loaded into the selected engine")
     finally:
         invoke(client, "image", "rm", image)
     print("compose build OK (multi-stage Dockerfile and image export to the selected engine)")

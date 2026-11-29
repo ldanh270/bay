@@ -11,9 +11,9 @@ pub struct Connection {
     pub distro: String,
     /// WSL user. An empty value uses the distribution's default user.
     pub user: String,
-    /// `rdocker` executable name or absolute path on the engine host.
+    /// `bay` executable name or absolute path on the engine host.
     pub client: String,
-    /// Absolute Unix socket path. An empty value lets `rdocker` pick its default.
+    /// Absolute Unix socket path. An empty value lets `bay` pick its default.
     pub socket: String,
 }
 
@@ -22,7 +22,7 @@ impl Default for Connection {
         Self {
             distro: String::new(),
             user: String::new(),
-            client: "rdocker".to_owned(),
+            client: "bay".to_owned(),
             socket: String::new(),
         }
     }
@@ -37,14 +37,14 @@ impl Connection {
     /// executable is missing or an option has an invalid shape.
     pub fn validate(&self) -> Result<(), String> {
         if self.client.is_empty() || self.client.starts_with('-') {
-            return Err("Enter the rdocker executable name or its absolute path.".into());
+            return Err("Enter the bay executable name or its absolute path.".into());
         }
         if self.distro.starts_with('-') || self.user.starts_with('-') {
             return Err("Enter a WSL distro and user name without leading dashes.".into());
         }
         if !self.socket.is_empty() && !self.socket.starts_with('/') {
             return Err(
-                "Enter an absolute Unix socket path, such as /run/user/1000/rdocker.sock.".into(),
+                "Enter an absolute Unix socket path, such as /run/user/1000/bay.sock.".into(),
             );
         }
         Ok(())

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::Runtime;
-use rdocker_state::Store;
+use bay_state::Store;
 
 const HEALTH_FILE: &str = "health.json";
 

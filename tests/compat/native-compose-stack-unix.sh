@@ -1,13 +1,13 @@
 #!/usr/bin/env sh
 set -eu
 
-daemon=${1:-target/debug/rdockerd}
-client=${2:-target/debug/rdocker}
+daemon=${1:-target/debug/bayd}
+client=${2:-target/debug/bay}
 fixture=$(cd -- "$(dirname -- "$0")/compose" && pwd)
 work=$(mktemp -d)
 pid=''
-export RDOCKER_HOST="unix://$work/engine.sock"
-export RDOCKER_FIXTURE_GREETING=native-stack-ready
+export BAY_HOST="unix://$work/engine.sock"
+export BAY_FIXTURE_GREETING=native-stack-ready
 
 project() {
     timeout 90 "$client" compose --file "$fixture/compose.yaml" --project-name native-stack "$@"
@@ -50,13 +50,13 @@ project down -t 1 --volumes
 test -z "$(project ps -aq)"
 
 build_project up -d --build --wait --wait-timeout 20
-test "$(build_project exec -T artifact cat /proof)" = rdocker-built
+test "$(build_project exec -T artifact cat /proof)" = bay-built
 build_project logs artifact | grep -q native-stack-ready
 build_project down -t 1
 test -z "$(build_project ps -aq)"
 printf '%s\n' 'Native Compose bridge, health, volume, exec and Dockerfile workflow OK'
 
-unset RDOCKER_FIXTURE_GREETING
+unset BAY_FIXTURE_GREETING
 python3 "$fixture/../smoke.py" --client "$client" --level build
 
 cat > "$work/attached.yaml" <<'YAML'

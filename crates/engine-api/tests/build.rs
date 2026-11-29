@@ -2,9 +2,9 @@
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use rdocker_engine_api::{EngineState, Runtime, router};
-use rdocker_images::{BlobStore, rootfs::apply_layer};
-use rdocker_state::Store;
+use bay_engine_api::{EngineState, Runtime, router};
+use bay_images::{BlobStore, rootfs::apply_layer};
+use bay_state::Store;
 use serde_json::{Value, json};
 use std::{fs, sync::Arc};
 use tower::ServiceExt;
@@ -42,7 +42,7 @@ RUN false
     });
     let build = || {
         app.clone().oneshot(
-            Request::post("/rdocker/v1/build")
+            Request::post("/bay/v1/build")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({

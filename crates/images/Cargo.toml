@@ -1,5 +1,5 @@
 [package]
-name = "rdocker-images"
+name = "bay-images"
 version.workspace = true
 edition.workspace = true
 

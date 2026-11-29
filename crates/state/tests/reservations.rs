@@ -1,4 +1,4 @@
-use rdocker_state::Store;
+use bay_state::Store;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
@@ -8,7 +8,7 @@ struct StateDirectory(PathBuf);
 impl StateDirectory {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "rdocker-state-{}-{:?}",
+            "bay-state-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

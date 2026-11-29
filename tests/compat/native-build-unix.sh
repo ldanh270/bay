@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-daemon=${1:-target/debug/rdockerd}
+daemon=${1:-target/debug/bayd}
 fixture=$(CDPATH= cd -- "$(dirname -- "$0")/compose" && pwd)
 work=$(mktemp -d)
 socket=$work/engine.sock
@@ -32,7 +32,7 @@ build() {
         "network": sys.argv[3],
         "tag": sys.argv[2]
     }))' "${1:-$fixture}" "${2:-native-build-fixture:latest}" "${3:-none}" |
-        api --header 'content-type: application/json' --data-binary @- http://localhost/rdocker/v1/build
+        api --header 'content-type: application/json' --data-binary @- http://localhost/bay/v1/build
 }
 
 "$daemon" --socket "$socket" --data-root "$work/state" &
@@ -55,11 +55,11 @@ container=$(api --header 'content-type: application/json' --data '{"Image":"nati
 api --request POST "http://localhost/containers/$container/start"
 api --request POST "http://localhost/containers/$container/wait" |
     python3 -c 'import json, sys; assert json.load(sys.stdin)["StatusCode"] == 0'
-api "http://localhost/containers/$container/logs?stdout=1" | grep -a -q rdocker-built
+api "http://localhost/containers/$container/logs?stdout=1" | grep -a -q bay-built
 api --request DELETE "http://localhost/containers/$container"
 printf 'Native multi-stage Dockerfile build, warm cache and Youki execution OK\n'
 
-if [ "${RDOCKER_TEST_BUILD_MOUNTS:-0}" = 1 ]; then
+if [ "${BAY_TEST_BUILD_MOUNTS:-0}" = 1 ]; then
     mkdir "$work/context"
     printf 'mounted-src\n' > "$work/context/input"
     sed -n 's/ AS generator$//p' "$fixture/Dockerfile" > "$work/context/Dockerfile"
@@ -84,8 +84,8 @@ DOCKERFILE
     printf 'Native build bind, tmpfs and locked cache mounts OK\n'
 fi
 
-if [ "${RDOCKER_TEST_BUILD_EGRESS:-0}" = 1 ]; then
-    test -x "$RDOCKER_SLIRP4NETNS"
+if [ "${BAY_TEST_BUILD_EGRESS:-0}" = 1 ]; then
+    test -x "$BAY_SLIRP4NETNS"
     mkdir "$work/egress"
     python3 - "$work/loopback-port" <<'PY' &
 from http.server import BaseHTTPRequestHandler, HTTPServer

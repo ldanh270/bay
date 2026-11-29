@@ -16,7 +16,7 @@ if [ "${1:-}" = delete ]; then
     exit 0
 fi
 if [ "${1:-}" = exec ]; then
-    test "$2" = '--process' && test -f "$3" && grep -q '"rdocker-exec"' "$3"
+    test "$2" = '--process' && test -f "$3" && grep -q '"bay-exec"' "$3"
     printf 'exec-stdout\n'
     printf 'exec-stderr\n' >&2
     exit 13
@@ -32,13 +32,13 @@ while [ "$#" -ne 0 ]; do
     esac
 done
 test -n "$pid_file" && test -f "$bundle/config.json" && test -f "$bundle/rootfs/bin/busybox"
-if grep -q '"rdocker-start-fail"' "$bundle/config.json"; then
+if grep -q '"bay-start-fail"' "$bundle/config.json"; then
     mkdir -- "$oci_root/${bundle##*/}"
     printf 'fixture refused startup\n' >&2
     exit 77
 fi
 printf '%s\n' "$$" > "$pid_file"
-if grep -q '"rdocker-stop"' "$bundle/config.json"; then
+if grep -q '"bay-stop"' "$bundle/config.json"; then
     printf 'ready\n'
     for attempt in $(seq 1 120); do
         if [ -s "$bundle/signal" ]; then
@@ -51,7 +51,7 @@ if grep -q '"rdocker-stop"' "$bundle/config.json"; then
     done
     exit 1
 fi
-if grep -q '"rdocker-hold"' "$bundle/config.json"; then
+if grep -q '"bay-hold"' "$bundle/config.json"; then
     sleep 4
 fi
 printf 'pid=1\n'

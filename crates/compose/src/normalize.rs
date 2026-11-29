@@ -85,7 +85,7 @@ fn service_file(
             }
             let entry = object_mut(file, "env_file entry")?;
             if entry.get("format").is_some() {
-                return Err("env_file.format is not supported by rdocker compose".into());
+                return Err("env_file.format is not supported by bay compose".into());
             }
             let path = entry.get_mut("path").ok_or("env_file requires path")?;
             let absolute =
@@ -103,7 +103,7 @@ fn service_file(
             .map_or(Some("."), Value::as_str)
             .ok_or("build.context must be a string")?;
         if context.contains("://") || context.starts_with("git@") {
-            return Err("remote build.context is not supported by rdocker compose".into());
+            return Err("remote build.context is not supported by bay compose".into());
         }
         let context = clean_path(&base.join(context));
         build.insert(
@@ -169,7 +169,7 @@ fn normalize_port(port: &mut Value) -> Result<(), String> {
             .map_or((None, address), |(prefix, target)| (Some(prefix), target));
         let target = target
             .parse::<u16>()
-            .map_err(|_| "rdocker compose requires a single numeric target port")?;
+            .map_err(|_| "bay compose requires a single numeric target port")?;
         let mut output = json!({"mode": "ingress", "target": target, "protocol": protocol});
         if let Some(prefix) = prefix {
             let (host_ip, published) = prefix
@@ -223,7 +223,7 @@ fn normalize_mount(mount: &mut Value, base: &Path) -> Result<(), String> {
                 Some("ro") => normalized["read_only"] = Value::Bool(true),
                 Some(mode) => {
                     return Err(format!(
-                        "mount mode {mode:?} is not supported by rdocker compose"
+                        "mount mode {mode:?} is not supported by bay compose"
                     ));
                 }
             }

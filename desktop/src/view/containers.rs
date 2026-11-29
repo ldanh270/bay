@@ -483,7 +483,7 @@ fn follow_guide(ui: &mut Ui, id: &str) {
     egui::CollapsingHeader::new("Follow in a terminal").show(ui, |ui| {
         ui.label("Open a terminal for the active engine connection. Run this command and press Ctrl+C to stop following.");
         let shell_id = id.replace('\'', "'\\''");
-        let command = format!("rdocker container logs --follow -- '{shell_id}'");
+        let command = format!("bay container logs --follow -- '{shell_id}'");
         copy_button(ui, "Copy follow command", &command);
         ui.add(Label::new(RichText::new(command).monospace()).wrap().selectable(true));
     });

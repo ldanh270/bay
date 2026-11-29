@@ -14,7 +14,7 @@ def percentile(values, ratio):
 
 def benchmark_command(client, args):
     if args.compose_file:
-        command = [*client, "compose", "-p", "rdocker-bench"]
+        command = [*client, "compose", "-p", "bay-bench"]
         for file in args.compose_file:
             command.extend(("-f", str(file.resolve(strict=True))))
         return "compose-config", [*command, "config", "--format", "json"]

@@ -1,5 +1,5 @@
 [package]
-name = "rdocker-compose"
+name = "bay-compose"
 version.workspace = true
 edition.workspace = true
 

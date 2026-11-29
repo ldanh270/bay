@@ -3,9 +3,9 @@ use super::{
     client::Client,
     commands::{change, options_and_operands},
 };
+use bay_compose::Project;
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode};
-use rdocker_compose::Project;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,7 +20,7 @@ use resources::Resource;
 
 const PROJECT: &str = "com.docker.compose.project";
 const SERVICE: &str = "com.docker.compose.service";
-const NATIVE: &str = "io.rdocker.compose.native";
+const NATIVE: &str = "io.bay.compose.native";
 const CONFIG_HASH: &str = "com.docker.compose.config-hash";
 
 pub(super) enum Command {
@@ -854,7 +854,7 @@ impl Operation {
                         if dependency.required {
                             result?;
                         } else if let Err(error) = result {
-                            eprintln!("rdocker: {error}");
+                            eprintln!("bay: {error}");
                         }
                     }
                 }
@@ -989,7 +989,7 @@ async fn replace(
         .await?;
     }
     let previous_state = if running { "running" } else { "stopped" };
-    let backup = format!("rdocker-replacing-{old_id}.{previous_state}.{old_name}");
+    let backup = format!("bay-replacing-{old_id}.{previous_state}.{old_name}");
     if let Err(error) = rename(engine, old_id, &backup).await {
         let recovery = if running {
             change(engine, old_id, "start", &[]).await
@@ -1049,9 +1049,7 @@ async fn owned_inventory(engine: &Client, project: &str) -> Result<Vec<Value>, S
 }
 
 fn replacement_backup(row: &Value) -> Option<(&str, bool)> {
-    let name = container_name(row)
-        .ok()?
-        .strip_prefix("rdocker-replacing-")?;
+    let name = container_name(row).ok()?.strip_prefix("bay-replacing-")?;
     let (id, metadata) = name.split_once('.')?;
     if id != container_id(row).ok()? {
         return None;

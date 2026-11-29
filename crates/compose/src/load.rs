@@ -334,7 +334,7 @@ fn load_file(
         for include in includes {
             let path = include
                 .as_str()
-                .ok_or("rdocker compose supports short-form local include")?;
+                .ok_or("bay compose supports short-form local include")?;
             let file = file.parent().unwrap_or(base).join(path);
             let base = file.parent().unwrap_or(base);
             let mut included_env = environment.clone();

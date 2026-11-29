@@ -1,4 +1,4 @@
-//! Native desktop frontend for an existing rdocker engine.
+//! Native desktop frontend for an existing bay engine.
 //!
 //! The entry point chooses the engine adapter and starts the application. The
 //! headless `--check` path uses the same adapter as the desktop window.
@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 fn installed_profile(executable: &Path) -> Option<Connection> {
-    let file = executable.with_file_name("rdocker-desktop.connection.json");
+    let file = executable.with_file_name("bay-desktop.connection.json");
     let bytes = std::fs::read(file).ok()?;
     let profile: Connection = serde_json::from_slice(&bytes).ok()?;
     profile.validate().ok()?;
@@ -34,15 +34,15 @@ fn managed_profile() -> Option<Connection> {
             return None;
         }
         let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-        installed_profile(&local.join("Programs/rdocker Desktop Native/rdocker-desktop.exe"))
+        installed_profile(&local.join("Programs/Bay Desktop/bay-desktop.exe"))
     })
 }
 
 fn main() -> eframe::Result {
-    let connection = match std::env::var("RDOCKER_DESKTOP_CONNECTION") {
+    let connection = match std::env::var("BAY_DESKTOP_CONNECTION") {
         Ok(json) => Some(
             serde_json::from_str::<Connection>(&json).unwrap_or_else(|error| {
-                eprintln!("Invalid RDOCKER_DESKTOP_CONNECTION: {error}");
+                eprintln!("Invalid BAY_DESKTOP_CONNECTION: {error}");
                 std::process::exit(2);
             }),
         ),
@@ -79,19 +79,19 @@ fn main() -> eframe::Result {
     if cfg!(windows)
         && installed
             .as_ref()
-            .is_some_and(|profile| profile.distro.starts_with("rdocker-native"))
+            .is_some_and(|profile| profile.distro.starts_with("bay"))
     {
-        viewport = viewport.with_app_id("rdocker Desktop Native");
+        viewport = viewport.with_app_id("Bay Desktop");
     }
     let options = eframe::NativeOptions {
         viewport,
-        persistence_path: std::env::var_os("RDOCKER_DESKTOP_STORAGE")
+        persistence_path: std::env::var_os("BAY_DESKTOP_STORAGE")
             .filter(|path| !path.is_empty())
             .map(std::path::PathBuf::from),
         ..Default::default()
     };
     eframe::run_native(
-        "rdocker Desktop",
+        "Bay Desktop",
         options,
         Box::new(move |context| {
             Ok(Box::new(view::Desktop::new(
@@ -111,15 +111,15 @@ mod tests {
     #[test]
     fn installed_profile_is_read_beside_the_executable() {
         let directory =
-            std::env::temp_dir().join(format!("rdocker-profile-{}", std::process::id()));
+            std::env::temp_dir().join(format!("bay-profile-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("rdocker-desktop.connection.json"), r#"{"distro":"rdocker-native","client":"/usr/local/bin/rdocker","socket":"/run/rdocker-native/rdocker.sock"}"#).unwrap();
+        std::fs::write(directory.join("bay-desktop.connection.json"), r#"{"distro":"bay","client":"/usr/local/bin/bay","socket":"/run/bay/bay.sock"}"#).unwrap();
 
-        let profile = installed_profile(&directory.join("rdocker-desktop.exe")).unwrap();
-        std::fs::remove_file(directory.join("rdocker-desktop.connection.json")).unwrap();
+        let profile = installed_profile(&directory.join("bay-desktop.exe")).unwrap();
+        std::fs::remove_file(directory.join("bay-desktop.connection.json")).unwrap();
         std::fs::remove_dir(directory).unwrap();
 
-        assert_eq!(profile.distro, "rdocker-native");
-        assert_eq!(profile.socket, "/run/rdocker-native/rdocker.sock");
+        assert_eq!(profile.distro, "bay");
+        assert_eq!(profile.socket, "/run/bay/bay.sock");
     }
 }

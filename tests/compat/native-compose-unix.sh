@@ -1,12 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 
-daemon=${1:-target/debug/rdockerd}
-client=${2:-target/debug/rdocker}
+daemon=${1:-target/debug/bayd}
+client=${2:-target/debug/bay}
 work=$(mktemp -d)
 pid=''
-export RDOCKER_HOST="unix://$work/engine.sock"
-export RDOCKER_TEST_IMAGE=${RDOCKER_TEST_IMAGE:-alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a}
+export BAY_HOST="unix://$work/engine.sock"
+export BAY_TEST_IMAGE=${BAY_TEST_IMAGE:-alpine@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a}
 
 compose() {
     timeout 90 "$client" compose -f "$work/compose.yaml" -p "$@"
@@ -28,7 +28,7 @@ printf '%s\n' secret-fixture > "$work/secret.txt"
 cat > "$work/compose.yaml" <<'YAML'
 services:
   worker:
-    image: ${RDOCKER_TEST_IMAGE:?}
+    image: ${BAY_TEST_IMAGE:?}
     network_mode: none
     environment:
       MESSAGE: native-worker-ready
@@ -60,7 +60,7 @@ until [ -S "$work/engine.sock" ]; do
     sleep 0.1
 done
 
-"$client" version --format '{{json .Server}}' | grep -q '"Name":"rdocker"'
+"$client" version --format '{{json .Server}}' | grep -q '"Name":"bay"'
 compose native-first up -d --build --wait &
 first_up=$!
 compose native-first up -d --no-build --wait &
@@ -94,16 +94,16 @@ test "$(compose native-first ps --format json)" = "$first"
 compose native-first restart worker
 test "$(compose native-first ps --format json)" = "$first"
 original=$(compose native-first ps -q worker)
-"$client" run -d --name rdocker-conflicting-name --network none "$RDOCKER_TEST_IMAGE" sleep 120 >/dev/null
-sed -i '/^  worker:$/a\    container_name: rdocker-conflicting-name' "$work/compose.yaml"
+"$client" run -d --name bay-conflicting-name --network none "$BAY_TEST_IMAGE" sleep 120 >/dev/null
+sed -i '/^  worker:$/a\    container_name: bay-conflicting-name' "$work/compose.yaml"
 if compose native-first up -d --wait >"$work/conflict-output" 2>&1; then
     printf 'Expected a container name conflict during recreate\n' >&2
     exit 1
 fi
 test "$(compose native-first ps -q worker)" = "$original"
 test "$("$client" inspect --format '{{.Name}}' "$original")" = /native-first-worker-1
-"$client" rm -f rdocker-conflicting-name >/dev/null
-sed -i '/^    container_name: rdocker-conflicting-name$/d' "$work/compose.yaml"
+"$client" rm -f bay-conflicting-name >/dev/null
+sed -i '/^    container_name: bay-conflicting-name$/d' "$work/compose.yaml"
 compose native-first up -d --wait
 test "$(compose native-first ps -q worker)" = "$original"
 compose native-first down --volumes

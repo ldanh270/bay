@@ -105,7 +105,7 @@ fn convert(
             Ok(Value::Object(mapping))
         }
         Yaml::Tagged(tag, _) => Err(format!(
-            "YAML tag {}{} is not supported by rdocker compose",
+            "YAML tag {}{} is not supported by bay compose",
             tag.handle, tag.suffix
         )),
         _ => Err("invalid YAML value in the Compose file".into()),

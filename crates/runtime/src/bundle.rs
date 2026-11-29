@@ -390,7 +390,7 @@ pub fn write_rootless_configured(
     let mut config = json!({
         "ociVersion": "1.0.2",
         "root": { "path": "rootfs", "readonly": read_only },
-        "hostname": "rdocker",
+        "hostname": "bay",
         "process": {
             "terminal": false,
             "user": { "uid": proc_uid, "gid": proc_gid },

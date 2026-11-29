@@ -10,9 +10,9 @@ use axum::{
     Json,
     body::{Body, Bytes},
 };
+use bay_runtime::{Process, ProcessOptions};
+use bay_state::{ExecRecord, Store};
 use hyper_util::rt::TokioIo;
-use rdocker_runtime::{Process, ProcessOptions};
-use rdocker_state::{ExecRecord, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::process::ExitStatusExt;
@@ -79,15 +79,10 @@ async fn prepare(
         serde_json::from_slice(&bundle).map_err(|_| internal("invalid OCI bundle"))?;
     let mut process = bundle["process"].clone();
     if let Some(user) = options.user.as_deref().filter(|user| !user.is_empty()) {
-        let (max_uid, max_gid) =
-            rdocker_runtime::bundle::current_uid_gid_bounds().unwrap_or((0, 0));
-        let (uid, gid) = rdocker_runtime::bundle::resolve_user(
-            &bundle_dir.join("rootfs"),
-            user,
-            max_uid,
-            max_gid,
-        )
-        .map_err(|error| unsupported(error.to_string()))?;
+        let (max_uid, max_gid) = bay_runtime::bundle::current_uid_gid_bounds().unwrap_or((0, 0));
+        let (uid, gid) =
+            bay_runtime::bundle::resolve_user(&bundle_dir.join("rootfs"), user, max_uid, max_gid)
+                .map_err(|error| unsupported(error.to_string()))?;
         process["user"] = json!({ "uid": uid, "gid": gid });
         if uid != 0 {
             process["capabilities"]["effective"] = json!([]);
@@ -298,7 +293,7 @@ async fn drive(
         )
     });
     if let Err(error) = store.finish_exec(&id, code) {
-        eprintln!("rdockerd: unable to save exec {id} exit status: {error}");
+        eprintln!("bayd: unable to save exec {id} exit status: {error}");
     }
     if let Some(sink) = socket.as_mut() {
         let _ = sink.shutdown().await;

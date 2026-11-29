@@ -39,7 +39,7 @@ impl Client {
             .and_then(|host| host.strip_prefix("unix://"))
             .map(Path::new)
             .filter(|path| path.is_absolute())
-            .ok_or("native RDOCKER_HOST must be unix:///absolute/path/to/rdocker.sock")?;
+            .ok_or("native BAY_HOST must be unix:///absolute/path/to/bay.sock")?;
         Ok(Self {
             socket: socket.into(),
         })
@@ -125,7 +125,7 @@ impl Client {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Response<Incoming>, Box<dyn std::error::Error>> {
-        let mut url = Url::parse("http://localhost/rdocker/v1")?;
+        let mut url = Url::parse("http://localhost/bay/v1")?;
         url.path_segments_mut()
             .expect("HTTP URL supports path segments")
             .extend(path.iter().copied());

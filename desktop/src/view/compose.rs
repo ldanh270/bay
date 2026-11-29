@@ -464,7 +464,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn active_rdockerd_enables_build_and_start() {
+    fn active_bayd_enables_build_and_start() {
         let project = ComposeProject::new("/fixture/compose.yaml", "").unwrap();
         let mut form = ComposeForm::default();
         form.restore(Some(&project));

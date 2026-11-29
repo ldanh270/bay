@@ -1,6 +1,6 @@
 mod egress;
 
-use rdocker_state::{EndpointRecord, Store};
+use bay_state::{EndpointRecord, Store};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -72,7 +72,7 @@ pub(in crate::containers) async fn connect_runtime(
                 ));
             }
             let mut command = Command::new("unshare");
-            if rdocker_runtime::bundle::current_uid_gid_bounds().is_some() {
+            if bay_runtime::bundle::current_uid_gid_bounds().is_some() {
                 command.args(["--net", "--"]);
             } else {
                 command.args(["--user", "--map-root-user", "--net", "--"]);
@@ -138,7 +138,7 @@ fn namespace_command(peer: &UnixStream) -> io::Result<Command> {
         .pid()
         .ok_or_else(|| io::Error::other("network gateway has no process ID"))?;
     let mut command = Command::new("nsenter");
-    if rdocker_runtime::bundle::current_uid_gid_bounds().is_some() {
+    if bay_runtime::bundle::current_uid_gid_bounds().is_some() {
         command.args(["--target", &pid.to_string(), "--net", "--"]);
     } else {
         command.args([
@@ -396,9 +396,9 @@ pub async fn run_gateway(root: &Path, network_id: &str) -> io::Result<()> {
     }
 
     ip(&["link", "set", "lo", "up"])?;
-    ip(&["link", "add", "rdbr0", "type", "bridge"])?;
-    ip(&["addr", "add", &format!("{GATEWAY}/24"), "dev", "rdbr0"])?;
-    ip(&["link", "set", "rdbr0", "up"])?;
+    ip(&["link", "add", "baybr0", "type", "bridge"])?;
+    ip(&["addr", "add", &format!("{GATEWAY}/24"), "dev", "baybr0"])?;
+    ip(&["link", "set", "baybr0", "up"])?;
     let nameservers: Arc<[_]> = egress::initialize().await?.into();
     let dns = Arc::new(UdpSocket::bind(SocketAddrV4::new(GATEWAY, 53)).await?);
     let proxy = UnixListener::bind(&path)?;
@@ -549,7 +549,7 @@ pub fn run_hook(host: u8, interface: &str) -> io::Result<()> {
         "link", "add", &interface, "type", "veth", "peer", "name", "eth0", "netns", &pid,
     ])?;
     let setup = || {
-        ip(&["link", "set", &interface, "master", "rdbr0"])?;
+        ip(&["link", "set", &interface, "master", "baybr0"])?;
         ip(&["link", "set", &interface, "up"])?;
         ns_ip(&pid, &["link", "set", "lo", "up"])?;
         ns_ip(

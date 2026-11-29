@@ -582,7 +582,7 @@ async fn run_container(
                 .request(Method::DELETE, &["containers", id], &[("force", "1")], None)
                 .await;
         }
-        eprintln!("rdocker: {error}");
+        eprintln!("bay: {error}");
         return Ok(125);
     }
     let result = async {

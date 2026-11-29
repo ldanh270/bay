@@ -33,7 +33,7 @@ pub(super) fn navigation(
                 );
             });
         ui.label(
-            RichText::new("rdocker")
+            RichText::new("bay")
                 .strong()
                 .size(22.0)
                 .color(SIDE_TEXT),

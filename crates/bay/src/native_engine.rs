@@ -8,7 +8,7 @@ mod compose;
 pub fn run(args: &[OsString]) -> Result<u8, String> {
     if args.is_empty() || ["--help", "-h", "help"].iter().any(|flag| args == [*flag]) {
         println!(
-            "Usage: rdocker <COMMAND> [ARGS...]\nCommands: version, info, container, image, build, compose"
+            "Usage: bay <COMMAND> [ARGS...]\nCommands: version, info, container, image, build, compose"
         );
         return Ok(0);
     }
@@ -25,7 +25,7 @@ pub fn run(args: &[OsString]) -> Result<u8, String> {
         let command = compose::Command::parse(&text_args(args)?)?;
         let request = crate::native_compose::load_request(options)?;
         let project =
-            rdocker_compose::load_execution_project(&request).map_err(|error| error.to_string())?;
+            bay_compose::load_execution_project(&request).map_err(|error| error.to_string())?;
         let operation = command.prepare(project)?;
         return block_on(async {
             let engine = client::Client::connect(&crate::backend())?;

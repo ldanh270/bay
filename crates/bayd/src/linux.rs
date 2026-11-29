@@ -1,4 +1,4 @@
-use rdocker_state::Store;
+use bay_state::Store;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -17,7 +17,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut gateway = None;
     while let Some(flag) = args.next() {
         if flag == OsStr::new("--help") {
-            println!("Usage: rdockerd [--socket PATH] [--data-root PATH]");
+            println!("Usage: bayd [--socket PATH] [--data-root PATH]");
             return Ok(());
         }
         if flag == OsStr::new("--monitor") {
@@ -36,7 +36,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let interface = args
                 .next()
                 .ok_or("--network-hook requires an interface ID")?;
-            rdocker_engine_api::run_hook(
+            bay_engine_api::run_hook(
                 address.to_str().ok_or("invalid hook address")?.parse()?,
                 interface.to_str().ok_or("invalid hook interface")?,
             )?;
@@ -45,35 +45,35 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let target = match flag.to_str() {
             Some("--socket") => &mut path,
             Some("--data-root") => &mut data,
-            _ => return Err("usage: rdockerd [--socket PATH] [--data-root PATH]".into()),
+            _ => return Err("usage: bayd [--socket PATH] [--data-root PATH]".into()),
         };
         *target = PathBuf::from(args.next().ok_or("option requires an absolute path")?);
     }
 
     private_directory(&data)?;
     if let Some(id) = gateway {
-        rdocker_engine_api::run_gateway(&data, id.to_str().ok_or("invalid network ID")?).await?;
+        bay_engine_api::run_gateway(&data, id.to_str().ok_or("invalid network ID")?).await?;
         return Ok(());
     }
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let store = Arc::new(Store::open(data.join("engine.sqlite3"))?);
-    let runtime = rdocker_engine_api::Runtime::open(&data, env::current_exe()?)?;
+    let runtime = bay_engine_api::Runtime::open(&data, env::current_exe()?)?;
     if let Some(id) = monitor {
-        rdocker_engine_api::monitor(&runtime, &store, id.to_str().ok_or("invalid container ID")?)
+        bay_engine_api::monitor(&runtime, &store, id.to_str().ok_or("invalid container ID")?)
             .await?;
         return Ok(());
     }
     let engine_id = store.engine_id()?;
     let (listener, _socket) = bind(&path)?;
-    eprintln!("rdockerd: listening on {}", path.display());
-    let engine = rdocker_engine_api::EngineState {
+    eprintln!("bayd: listening on {}", path.display());
+    let engine = bay_engine_api::EngineState {
         id: engine_id.into(),
         store,
-        blobs: rdocker_images::BlobStore::open(data.join("blobs"))?,
+        blobs: bay_images::BlobStore::open(data.join("blobs"))?,
         runtime: Some(runtime),
     };
-    axum::serve(listener, rdocker_engine_api::router(engine))
+    axum::serve(listener, bay_engine_api::router(engine))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = terminate.recv() => {},
@@ -86,25 +86,25 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn default_data_root() -> PathBuf {
     if let Some(directory) = env::var_os("XDG_STATE_HOME").filter(|path| !path.is_empty()) {
-        return PathBuf::from(directory).join("rdocker");
+        return PathBuf::from(directory).join("bay");
     }
     // geteuid takes no arguments and has no memory safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        return PathBuf::from("/var/lib/rdocker");
+        return PathBuf::from("/var/lib/bay");
     }
     env::var_os("HOME")
         .filter(|path| !path.is_empty())
         .map_or_else(
-            || PathBuf::from("/var/lib/rdocker"),
-            |home| PathBuf::from(home).join(".local/state/rdocker"),
+            || PathBuf::from("/var/lib/bay"),
+            |home| PathBuf::from(home).join(".local/state/bay"),
         )
 }
 
 fn default_socket() -> PathBuf {
     env::var_os("XDG_RUNTIME_DIR")
         .filter(|path| !path.is_empty())
-        .map_or_else(|| PathBuf::from("/run/rdocker"), PathBuf::from)
-        .join("rdocker.sock")
+        .map_or_else(|| PathBuf::from("/run/bay"), PathBuf::from)
+        .join("bay.sock")
 }
 
 fn bind(path: &Path) -> io::Result<(UnixListener, SocketFile)> {

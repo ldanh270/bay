@@ -107,6 +107,115 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bay"
+version = "0.1.0"
+dependencies = [
+ "bay-compose",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "bay-builder"
+version = "0.1.0"
+dependencies = [
+ "bay-images",
+ "bay-runtime",
+ "flate2",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "bay-compose"
+version = "0.1.0"
+dependencies = [
+ "saphyr",
+ "serde_json",
+ "shlex",
+]
+
+[[package]]
+name = "bay-engine-api"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bay-builder",
+ "bay-images",
+ "bay-runtime",
+ "bay-state",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "oci-spec",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "bay-images"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures-util",
+ "libc",
+ "oci-client",
+ "rustls",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "bay-runtime"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "bay-state"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
+name = "bayd"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bay-engine-api",
+ "bay-images",
+ "bay-state",
+ "libc",
+ "tokio",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1153,115 +1262,6 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
-name = "rdocker"
-version = "0.1.0"
-dependencies = [
- "http-body-util",
- "hyper",
- "hyper-util",
- "rdocker-compose",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "rdocker-builder"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "libc",
- "rdocker-images",
- "rdocker-runtime",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rdocker-compose"
-version = "0.1.0"
-dependencies = [
- "saphyr",
- "serde_json",
- "shlex",
-]
-
-[[package]]
-name = "rdocker-engine-api"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "chrono",
- "futures-util",
- "getrandom 0.4.3",
- "hyper",
- "hyper-util",
- "libc",
- "oci-spec",
- "rdocker-builder",
- "rdocker-images",
- "rdocker-runtime",
- "rdocker-state",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "rdocker-images"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "futures-util",
- "libc",
- "oci-client",
- "rustls",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rdocker-runtime"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "rdocker-state"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
-]
-
-[[package]]
-name = "rdockerd"
-version = "0.1.0"
-dependencies = [
- "axum",
- "libc",
- "rdocker-engine-api",
- "rdocker-images",
- "rdocker-state",
- "tokio",
-]
 
 [[package]]
 name = "regex"

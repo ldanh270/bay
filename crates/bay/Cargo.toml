@@ -1,10 +1,10 @@
 [package]
-name = "rdocker"
+name = "bay"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rdocker-compose = { path = "../compose" }
+bay-compose = { path = "../compose" }
 
 [target.'cfg(unix)'.dependencies]
 http-body-util = "0.1"

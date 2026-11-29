@@ -3,8 +3,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use bay_state::{ImageRecord, Store};
 use oci_spec::distribution::Reference;
-use rdocker_state::{ImageRecord, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -280,7 +280,7 @@ mod linux {
     use super::*;
     use axum::http::HeaderMap;
     use base64::{Engine as _, engine::general_purpose};
-    use rdocker_images::registry::{self, RegistryAuth};
+    use bay_images::registry::{self, RegistryAuth};
 
     #[derive(Deserialize)]
     pub struct PullOptions {
