@@ -1,6 +1,12 @@
 //! Delegates Windows CLI commands to the managed Linux client.
 
-use std::{env, ffi::OsString, fs, path::PathBuf, process::Command};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub(super) fn print_help() {
     println!(
@@ -20,11 +26,22 @@ pub(super) fn print_help() {
 }
 
 fn distribution() -> String {
-    env::current_exe()
-        .ok()
-        .and_then(|exe| fs::read_to_string(exe.with_file_name("bay.wsl-distro")).ok())
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+    let exe = env::current_exe().ok();
+    let local_app_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    distribution_from_paths(exe.as_deref(), local_app_data.as_deref())
+}
+
+fn distribution_from_paths(exe: Option<&Path>, local_app_data: Option<&Path>) -> String {
+    let local_marker = exe.map(|path| path.with_file_name("bay.wsl-distro"));
+    let fallback_marker = local_app_data.map(|dir| dir.join("bay").join("bay.wsl-distro"));
+    [local_marker, fallback_marker]
+        .into_iter()
+        .flatten()
+        .find_map(|path| {
+            let value = fs::read_to_string(path).ok()?;
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        })
         .unwrap_or_else(|| "bay".into())
 }
 
@@ -122,5 +139,87 @@ pub(super) fn run(args: &[OsString]) -> ! {
             );
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::distribution_from_paths;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{env, fs, process};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!("bay-windows-test-{}-{id}", process::id()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn local_marker_takes_precedence_over_fallback() {
+        let dir = TempDir::new();
+        let exe_dir = dir.0.join("install");
+        let local_app_data = dir.0.join("localappdata");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(local_app_data.join("bay")).unwrap();
+        fs::write(exe_dir.join("bay.wsl-distro"), "bay-installer-qa\n").unwrap();
+        fs::write(local_app_data.join("bay").join("bay.wsl-distro"), "bay\n").unwrap();
+
+        let exe = exe_dir.join("bay.exe");
+        assert_eq!(
+            distribution_from_paths(Some(&exe), Some(&local_app_data)),
+            "bay-installer-qa"
+        );
+    }
+
+    #[test]
+    fn missing_or_whitespace_local_marker_uses_fallback() {
+        let dir = TempDir::new();
+        let exe_dir = dir.0.join("shim");
+        let local_app_data = dir.0.join("localappdata");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(local_app_data.join("bay")).unwrap();
+        fs::write(
+            local_app_data.join("bay").join("bay.wsl-distro"),
+            "  bay-custom \r\n",
+        )
+        .unwrap();
+
+        let exe = exe_dir.join("bay.exe");
+        assert_eq!(
+            distribution_from_paths(Some(&exe), Some(&local_app_data)),
+            "bay-custom"
+        );
+
+        fs::write(exe_dir.join("bay.wsl-distro"), "   \r\n").unwrap();
+        assert_eq!(
+            distribution_from_paths(Some(&exe), Some(&local_app_data)),
+            "bay-custom"
+        );
+    }
+
+    #[test]
+    fn missing_all_markers_defaults_to_bay() {
+        let dir = TempDir::new();
+        let exe = dir.0.join("shim").join("bay.exe");
+        let local_app_data = dir.0.join("localappdata");
+        assert_eq!(
+            distribution_from_paths(Some(&exe), Some(&local_app_data)),
+            "bay"
+        );
+        assert_eq!(distribution_from_paths(None, None), "bay");
     }
 }

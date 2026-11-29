@@ -166,6 +166,7 @@ Section "Bay Desktop"
   File /oname=youki-LICENSE "${YOUKI_LICENSE}"
   File "Open-Bay-PowerShell.cmd"
   File "Update-UserPath.ps1"
+  File "Update-CliShim.ps1"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   !ifndef QA_BUILD
     DetailPrint "Register Start menu shortcuts and Installed apps"
@@ -182,11 +183,22 @@ Section "Bay Desktop"
   DetailPrint "Add the Windows CLI to your user PATH"
   nsExec::ExecToLog '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-UserPath.ps1" -InstallDirectory "$INSTDIR" -Prepend ${PATH_FLAGS}'
   Pop $1
+  !ifndef QA_BUILD
+    DetailPrint "Register immediate bay CLI shim"
+    nsExec::ExecToLog '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-CliShim.ps1" -InstallDirectory "$INSTDIR"'
+    Pop $2
+  !endif
   ${If} $1 == "0"
     !ifndef QA_BUILD
       SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
+      ${If} $2 == "0"
+        StrCpy $PathStatus "Bay CLI (bay) is ready to use in existing and new terminals, or open Bay PowerShell from the Start menu."
+      ${Else}
+        StrCpy $PathStatus "Open Bay PowerShell from the Start menu, or open a new terminal application to run bay in your usual shell."
+      ${EndIf}
+    !else
+      StrCpy $PathStatus "Open Bay PowerShell from the Start menu, or open a new terminal application to run bay in your usual shell."
     !endif
-    StrCpy $PathStatus "Open Bay PowerShell from the Start menu, or open a new terminal application to run bay in your usual shell."
   ${Else}
     DetailPrint "Windows PATH could not be updated ($1). The desktop and the Bay PowerShell launcher are available."
     StrCpy $PathStatus "Windows PATH could not be updated. Open Bay PowerShell from the Start menu or run Open-Bay-PowerShell.cmd in the install folder. See setup.log and rerun Setup to retry."
@@ -205,6 +217,13 @@ Section "Uninstall"
     Abort
   ${EndIf}
   !ifndef QA_BUILD
+    ${If} ${FileExists} "$INSTDIR\Update-CliShim.ps1"
+      nsExec::ExecToLog '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-CliShim.ps1" -InstallDirectory "$INSTDIR" -Remove'
+      Pop $1
+      ${If} $1 != "0"
+        MessageBox MB_ICONSTOP "Could not remove the bay CLI shim. Close any running bay command and delete '$LOCALAPPDATA\Microsoft\WindowsApps\bay.exe' if it remains." /SD IDOK
+      ${EndIf}
+    ${EndIf}
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=1000
     Delete "$SMPROGRAMS\${PRODUCT}.lnk"
     Delete "$SMPROGRAMS\Bay PowerShell.lnk"
@@ -213,6 +232,8 @@ Section "Uninstall"
   Delete "$INSTDIR\bay-desktop.exe"
   Delete "$INSTDIR\Open-Bay-PowerShell.cmd"
   Delete "$INSTDIR\Update-UserPath.ps1"
+  Delete "$INSTDIR\Update-CliShim.ps1"
+  Delete "$INSTDIR\bay.shim-registered"
   Delete "$INSTDIR\bay.exe"
   Delete "$INSTDIR\youki-LICENSE"
   Delete "$INSTDIR\bay.wsl-distro"

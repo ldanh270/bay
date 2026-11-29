@@ -131,6 +131,11 @@ try {
     }
     [IO.File]::WriteAllText($profilePath, ($profile | ConvertTo-Json))
     [IO.File]::WriteAllText($distributionMarker, $Distribution)
+    if (!$ExistingWslOnly) {
+        $engineParent = Split-Path -Parent $EngineDirectory
+        New-Item -ItemType Directory -Force -Path $engineParent | Out-Null
+        [IO.File]::WriteAllText((Join-Path $engineParent 'bay.wsl-distro'), $Distribution)
+    }
 } catch {
     Write-Host "Setup failed at '$stageName': $($_.Exception.Message)"
     exit $stageFailureCode
