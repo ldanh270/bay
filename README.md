@@ -52,6 +52,9 @@ Windows Host                          Linux / WSL 2 (`bay` distro)
 | [`crates/state`](crates/state) | SQLite state persistence for containers, exits, images, volumes, and networks |
 | [`desktop`](desktop) | Native **Bay Desktop** GUI built with `eframe` / `egui` |
 
+For a complete breakdown of every directory and module in the repository, see the
+[Project Structure](docs/project-structure.md) reference.
+
 ## Quickstart
 
 ### Windows
@@ -107,6 +110,7 @@ cargo test --manifest-path desktop/Cargo.toml --locked
 - [Installation](docs/installation.md)
 - [Usage Guide](docs/usage.md)
 - [Architecture](docs/architecture.md)
+- [Project Structure](docs/project-structure.md)
 - [Operations](docs/operations.md)
 - [Development Guide](docs/development.md)
 
