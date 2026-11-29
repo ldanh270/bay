@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a bug or compatibility issue in Bay, bayd, Bay Desktop, or the installer
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in **Bay**! Please fill in the details below so we can reproduce and fix it quickly.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - bay (CLI)
+        - bayd (Daemon / Engine API)
+        - bay-runtime / Youki
+        - bay-builder (Dockerfile build)
+        - bay-compose (Compose runner)
+        - Bay Desktop (GUI)
+        - Windows Installer / WSL 2 Setup
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal command, Dockerfile, or docker-compose.yml that reproduces the issue.
+      placeholder: |
+        1. Run `bay ...`
+        2. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Command output / logs
+      description: Relevant terminal output, `bay info`, or `setup.log` excerpts (please redact any secrets).
+      render: shell
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS version, WSL 2 / Linux kernel version, and `bay --version`.
+      placeholder: "Windows 11 24H2 / WSL 2 (Ubuntu 24.04) / bay 0.1.0"
+    validations:
+      required: true

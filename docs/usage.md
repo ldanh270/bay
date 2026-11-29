@@ -1,109 +1,101 @@
-# Sử dụng
+# Usage Guide
 
-[Trang chính](../README.md) · [Bắt đầu](getting-started.md) · [Vận hành](operations.md)
+## Containers
 
-Các ví dụ CLI giả định `RDOCKER_HOST` đã trỏ tới socket của daemon và `rdocker` nằm trong `PATH`. Nếu đang chạy từ repo, thay `rdocker` bằng `target/debug/rdocker`.
+```bash
+# Run a one-off container and remove it on exit
+bay run --rm alpine sh -c "uname -a"
 
-## Image
+# Run detached with a name, restart policy, environment, mounts, and ports
+bay run -d \
+  --name app \
+  --restart=unless-stopped \
+  -e APP_ENV=production \
+  -v app_data:/data \
+  -p 8080:80 \
+  nginx:alpine
 
-```sh
-rdocker pull alpine
-rdocker image ls --digests
-rdocker image inspect alpine
-rdocker tag alpine example:local
-rdocker save -o example.tar example:local
-rdocker rmi example:local
+# Run as a specific user (numeric UID:GID or name from /etc/passwd)
+bay run --rm --user 33:33 debian:bookworm-slim id
+
+# Drop Linux capabilities
+bay run --rm --cap-drop=NET_RAW alpine sh -c "echo hardened"
+
+# Lifecycle and inspection
+bay ps -a
+bay logs -f app
+bay exec app sh -c "ls -la /data"
+bay exec --user www-data app id
+bay inspect app
+bay stop app
+bay start app
+bay restart app
+bay rm -f app
 ```
 
-`save` xuất archive Docker có thể nạp bằng `docker load -i example.tar`. Một tên repository không có tag chọn các tag cục bộ của repository đó. `rdocker load` và push chưa hoàn tất. Pull hỗ trợ anonymous, bearer token và basic auth trong phạm vi adapter registry hiện tại. Identity-token exchange chưa hỗ trợ.
+### Supported Restart Policies
 
-## Container
+- `no` — do not automatically restart (default)
+- `always` — always restart on exit until explicitly stopped
+- `unless-stopped` — restart on exit unless explicitly stopped via `bay stop` / `bay kill`
+- `on-failure[:max_retries]` — restart only when the exit code is non-zero, up to `max_retries` (unlimited if omitted or `0`)
 
-```sh
-rdocker run -d --name demo --network none alpine sh -c 'echo ready; sleep 300'
-rdocker ps -a
-rdocker inspect demo
-rdocker logs demo
-rdocker stop demo
-rdocker start demo
-rdocker restart demo
-rdocker wait demo
-rdocker rm demo
+## Images & Builds
+
+```bash
+bay pull debian:bookworm-slim
+bay images
+bay tag debian:bookworm-slim my-debian:local
+bay save -o my-debian.tar my-debian:local
+bay rmi my-debian:local
+
+# Native Dockerfile build with stage caching and rootless egress
+bay build -t myapp:dev .
+bay build -f Dockerfile.prod --build-arg VERSION=1.0 --target release --no-cache -t myapp:1.0 .
 ```
 
-`wait` chờ container dừng. Ví dụ sẽ chờ sau `restart` cho đến khi lệnh `sleep` hoàn tất hoặc container bị dừng từ terminal khác. `restart` hiện hỗ trợ container không tạo với `--rm`. Các thay đổi filesystem của container được giữ khi start/restart container đó.
+## Networks & Volumes
 
-Đối với foreground, mã thoát của tiến trình được chuyển lại CLI:
+```bash
+bay network create app-net
+bay network ls
+bay network inspect app-net
+bay network rm app-net
 
-```sh
-rdocker run --rm --network none alpine sh -c 'exit 7'
-printf 'exit code: %s\n' "$?"
+bay volume create pg-data
+bay volume ls
+bay volume inspect pg-data
+bay volume rm pg-data
 ```
 
-## Docker Compose
+## Compose
 
-Chạy CLI và daemon từ cùng phiên bản rdocker. Trong thư mục project, chạy:
+Bay includes a native pure-Rust Compose v2 parser, normalizer, and orchestrator:
 
-```sh
-rdocker compose up -d --build --wait
-rdocker compose ps
-rdocker compose logs --follow
-rdocker compose down
+```bash
+bay compose up -d
+bay compose up -d --build
+bay compose ps
+bay compose logs -f
+bay compose config --format json
+bay compose stop
+bay compose start
+bay compose restart
+bay compose down
+bay compose down -v
 ```
 
-`--wait` đợi service chạy hoặc đạt trạng thái healthy nếu có healthcheck. Trên mạng mặc định của project, service có thể truy cập nhau bằng tên service. `down` dọn container và mạng của project và giữ named volume. Dùng `down --volumes` khi muốn xóa dữ liệu volume của project.
+Supported Compose features include multi-file `-f` overrides, `.env` and `--env-file`
+interpolation, `include`, `extends`, `profiles`, `build`, `depends_on`, `healthcheck`,
+`restart`, `ports` (TCP & UDP), `volumes` (bind & named), `configs`, `secrets`,
+and isolated per-project bridge networks with built-in DNS service discovery.
 
-Để chạy service độc lập không dùng bridge, đặt `network_mode: none`:
+## Environment Variables
 
-```yaml
-services:
-  worker:
-    image: alpine:3
-    network_mode: none
-    command: [sh, -c, 'echo worker-ready; exec sleep 300']
-```
-
-Từ cùng thư mục, với `RDOCKER_HOST` trỏ tới daemon rdocker:
-
-```sh
-rdocker compose up -d --no-build --wait
-rdocker compose ps
-rdocker compose logs worker
-rdocker compose restart worker
-rdocker compose down
-```
-
-Chạy lại `up` với cấu hình cũ giữ nguyên container đang chạy. Khi cần thay container, `up -d --force-recreate --no-build` tạo container mới và khôi phục tên service. `ps`, `logs`, `start`, `stop` và `restart` có thể chọn service. `down` chỉ dọn container thuộc project được chọn.
-
-`rdocker compose config` hỗ trợ `--format json`, `--services`, `--profiles` và `--quiet`. Để xem chỉ ID container, dùng `rdocker compose ps -q`. Có thể chạy `rdocker compose exec -T SERVICE COMMAND` cho lệnh không tương tác.
-
-## Desktop
-
-Desktop có các trang **Containers**, **Images**, **Compose** và **Connection**. Chọn container để xem trạng thái và thông tin engine cung cấp, Start, Stop, Restart hoặc **Read logs**. Có thể tìm, xuống dòng và sao chép nội dung log đã đọc. Container đã dừng có thể được xóa sau xác nhận. Trang Images cho phép pull, chạy image đã lưu hoặc xóa reference sau xác nhận. Nút **Run container** cho chọn image cục bộ và tạo container detached với `--network none`. Shell command tùy chọn thay entrypoint bằng `/bin/sh` trong image. Dùng Compose khi cần mạng hoặc port. **Refresh** hoặc F5 cập nhật danh sách, cạnh thời điểm đọc thành công gần nhất.
-
-Để dùng Compose trong desktop:
-
-1. Trong **Connection**, chọn distro và user có quyền dùng socket. Nhập đường dẫn socket Linux của engine vào **Unix socket** rồi chọn **Apply and connect**.
-2. Trong **Compose**, chọn **Browse Windows files** trên Windows hoặc nhập đường dẫn tuyệt đối tới `compose.yaml`. Với cách mount ổ Windows mặc định của WSL, app chuyển `C:\project\compose.yaml` thành `/mnt/c/project/compose.yaml`. Nếu distro dùng điểm mount khác, nhập đường dẫn Linux tương ứng. File gần nhất được nhớ theo profile kết nối. Để trống tên project nếu muốn Compose tự chọn.
-3. Chọn **Check project** để xem tên dự án và trạng thái service, rồi chọn **Start services** hoặc **Build and start**. Compose đọc `.env` và các đường dẫn tương đối từ thư mục của file. **Refresh project** hoặc F5 cập nhật trạng thái project. **View logs** đọc một snapshot. Để theo dõi trực tiếp, dùng `rdocker compose logs --follow` trong terminal.
-4. Chọn **Preview removal** để kiểm tra tên project và container trước khi xác nhận gỡ. Thao tác gỡ xóa container và mạng dự án, giữ các volume có tên.
-
-Mỗi socket trỏ tới một engine và kho tài nguyên riêng. Chuyển socket trong **Connection** cũng chuyển danh sách container và image đang hiển thị.
-
-Nếu lỗi xảy ra sau khi đã tải danh sách, màn hình giữ dữ liệu lần đọc thành công gần nhất và hiển thị lỗi. Trong **Connection**, **Active profile** cho biết đích đang dùng. **Apply and connect** thử đích mới trước khi đổi profile. **Use setup defaults** điền lại cấu hình bộ cài để người dùng kiểm tra trước khi áp dụng.
-
-## Phạm vi hỗ trợ
-
-| Khả năng | Trạng thái |
-|---|---|
-| CLI, Desktop, daemon | CLI Rust gửi yêu cầu qua Unix socket tới `rdockerd`. Desktop Windows dùng CLI trong WSL 2. |
-| Pull, inspect, list, tag, rmi, save | Có trong profile hiện tại |
-| Run, attach, wait, logs, stop, kill, start, restart, rm | Có trong profile `--network none`, một UID/GID map |
-| Exec và healthcheck | Có đường chạy không tương tác (hỗ trợ cả rootless trên WSL 2 qua user namespace) và trạng thái health. TTY và stdin tương tác vẫn thiếu. |
-| Bind mount cục bộ | Đã kiểm thử đọc/ghi và chỉ đọc trong profile rootless với source đã tồn tại |
-| Named volume cục bộ | Tạo, giữ qua `down`, seed dữ liệu từ image và xóa bằng `down --volumes` (kể cả thư mục chỉ đọc). Volume external được giữ. |
-| Bridge trên WSL 2 rootless | Một bridge IPv4 mỗi service, DNS theo tên và alias, publish cổng TCP và UDP. Bật tùy chọn `RDOCKER_SLIRP4NETNS` trong daemon để kết nối IPv4 ra ngoài. Nhiều mạng mỗi container chưa được hỗ trợ. |
-| Dockerfile | Build nhiều stage, `RUN`, `COPY`, metadata, cache và mount `RUN` kiểu bind chỉ đọc, tmpfs hoặc cache. `RDOCKER_SLIRP4NETNS` cấp IPv4 ra ngoài cho `RUN` dùng mạng mặc định. `network: none` giữ bước build cô lập. |
-| Compose | `up` chạy foreground hoặc detached, `--wait`, `--force-recreate`, `build`, `pull`, `ps`, `logs`, `exec -T`, `start`, `stop`, `restart`, `down`. Hỗ trợ `configs` và `secrets` từ file cục bộ dưới dạng mount chỉ đọc. TTY và stdin tương tác vẫn thiếu. |
-
-Thông tin kiểm thử và các giới hạn cụ thể được cập nhật trong [kế hoạch](superpowers/plans/2026-11-25-rdocker-engine.md).
+| Variable | Description |
+| -------- | ----------- |
+| `BAY_HOST` | Daemon Unix socket URI (default: `unix://$XDG_RUNTIME_DIR/bay.sock` or `unix:///run/bay/bay.sock`) |
+| `BAY_YOUKI` | Path to the `youki` OCI runtime binary |
+| `BAY_SLIRP4NETNS` | Path to `slirp4netns` for rootless outbound container and build networking |
+| `BAY_WSL_DISTRO` | Override the target WSL 2 distribution used by `bay.exe` on Windows |
+| `BAY_WSL_USER` | Override the Linux user inside the WSL 2 distribution |
